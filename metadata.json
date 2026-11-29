@@ -1,0 +1,6 @@
+{
+  "name": "StatLab Studio",
+  "description": "Professional statistical data editor, descriptive & crosstab analysis, Chart Builder, interactive Pivot Table Output Viewer, and Syntax Editor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
