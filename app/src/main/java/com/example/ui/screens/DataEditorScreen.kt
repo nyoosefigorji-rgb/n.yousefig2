@@ -748,8 +748,10 @@ private fun VariableViewGrid(
         "Label" to 170.dp,
         "Values" to 130.dp,
         "Missing" to 108.dp,
+        "Columns" to 72.dp,
         "Align" to 78.dp,
-        "Measure" to 108.dp
+        "Measure" to 108.dp,
+        "Role" to 88.dp
     )
 
     var inlineEditTarget by remember { mutableStateOf<Triple<Int, String, String>?>(null) }
@@ -850,13 +852,18 @@ private fun VariableViewGrid(
                                 Icon(Icons.Default.MoreHoriz, contentDescription = "Missing Values", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                             }
                         }
-                        VarCell(cols[7].second, borderCol, onClick = {
+                        VarCell(cols[7].second, borderCol, onClick = { onSelectRow(idx); inlineEditTarget = Triple(idx, "Columns", v.columns.toString()) }) {
+                            Text("${v.columns}", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
+                        }
+                        VarCell(cols[8].second, borderCol, onClick = {
+                            onSelectRow(idx)
                             val nextAlign = CellAlignment.entries[(v.align.ordinal + 1) % CellAlignment.entries.size]
                             onUpdateVariable(idx) { it.copy(align = nextAlign) }
                         }) {
                             Text(v.align.displayName, style = MaterialTheme.typography.bodySmall)
                         }
-                        VarCell(cols[8].second, borderCol, onClick = {
+                        VarCell(cols[9].second, borderCol, onClick = {
+                            onSelectRow(idx)
                             val nextM = MeasurementLevel.entries[(v.measure.ordinal + 1) % MeasurementLevel.entries.size]
                             onUpdateVariable(idx) { it.copy(measure = nextM) }
                         }) {
@@ -864,6 +871,13 @@ private fun VariableViewGrid(
                                 MeasurementIcon(measure = v.measure, type = v.type, size = 15.dp)
                                 Text(v.measure.displayName, style = MaterialTheme.typography.bodySmall)
                             }
+                        }
+                        VarCell(cols[10].second, borderCol, onClick = {
+                            onSelectRow(idx)
+                            val nextRole = com.example.model.VariableRole.entries[(v.role.ordinal + 1) % com.example.model.VariableRole.entries.size]
+                            onUpdateVariable(idx) { it.copy(role = nextRole) }
+                        }) {
+                            Text(v.role.displayName, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -892,6 +906,7 @@ private fun VariableViewGrid(
                             "Name" -> v.copy(name = txt.trim().replace(" ", "_").ifBlank { v.name })
                             "Width" -> v.copy(width = com.example.model.toLocalizedIntOrNull(txt)?.coerceIn(1, 64) ?: v.width)
                             "Decimals" -> v.copy(decimals = com.example.model.toLocalizedIntOrNull(txt)?.coerceIn(0, 8) ?: v.decimals)
+                            "Columns" -> v.copy(columns = com.example.model.toLocalizedIntOrNull(txt)?.coerceIn(1, 64) ?: v.columns)
                             "Label" -> v.copy(label = txt)
                             else -> v
                         }

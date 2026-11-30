@@ -93,6 +93,11 @@ class UiComposeRobolectricTest {
                             onSaveAsData = {},
                             onUndo = {},
                             onRedo = {},
+                            onCutCell = {},
+                            onCopyCell = {},
+                            onPasteCell = {},
+                            onDeleteSelectedCase = {},
+                            onDeleteSelectedVariable = {},
                             onInsertCase = {},
                             onInsertVariable = {},
                             onCopyOutput = {},
@@ -329,5 +334,60 @@ class UiComposeRobolectricTest {
         assertEquals("rand_1", generatedName)
         assertEquals(com.example.engine.RandomDistributionType.NORMAL, generatedDist)
     }
+
+    @Test
+    fun `viewmodel cut copy paste delete case and variable support undo and variable view renders Columns and Role`() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = com.example.viewmodel.StatLabViewModel(app)
+        val initialVarCount = vm.uiState.value.dataset.variables.size
+        val initialCaseCount = vm.uiState.value.dataset.cases.size
+        val firstVarName = vm.uiState.value.dataset.variables.first().name
+        val origVal = vm.uiState.value.dataset.cases[0][firstVarName].orEmpty()
+
+        vm.selectCell(0, 0)
+        vm.copySelectedCell()
+        assertEquals(origVal, vm.uiState.value.cellClipboard)
+
+        vm.cutSelectedCell()
+        assertEquals("", vm.uiState.value.dataset.cases[0][firstVarName])
+        vm.selectCell(1, 0)
+        vm.pasteToSelectedCell()
+        assertEquals(origVal, vm.uiState.value.dataset.cases[1][firstVarName])
+
+        vm.deleteSelectedCase()
+        assertEquals(initialCaseCount - 1, vm.uiState.value.dataset.cases.size)
+        vm.undo()
+        assertEquals(initialCaseCount, vm.uiState.value.dataset.cases.size)
+
+        vm.deleteSelectedVariable()
+        assertEquals(initialVarCount - 1, vm.uiState.value.dataset.variables.size)
+        vm.undo()
+        assertEquals(initialVarCount, vm.uiState.value.dataset.variables.size)
+
+        val roleUpdatedDs = vm.uiState.value.dataset
+        composeRule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalAppStrings provides EnglishStrings) {
+                    com.example.ui.screens.DataEditorScreen(
+                        state = com.example.viewmodel.DataEditorUiState(
+                            dataset = roleUpdatedDs,
+                            dataEditorTab = com.example.model.DataEditorTab.VARIABLE_VIEW
+                        ),
+                        onSwitchTab = {},
+                        onSelectCell = { _, _ -> },
+                        onUpdateCell = { _, _, _ -> },
+                        onAddCase = {},
+                        onAddVariable = {},
+                        onUpdateVariable = { _, _ -> },
+                        onOpenDialog = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Columns").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Role").performScrollTo().assertIsDisplayed()
+    }
 }
+
 

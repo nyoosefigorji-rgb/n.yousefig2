@@ -414,6 +414,22 @@ fun CrosstabsDialog(
                     draft = draft.copy(includePhiCramer = it)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Ordinal", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(Modifier.fillMaxWidth()) {
+                    CheckOption("Gamma", draft.includeGamma, Modifier.weight(1f)) { draft = draft.copy(includeGamma = it) }
+                    CheckOption("Somers' d", draft.includeSomersD, Modifier.weight(1f)) { draft = draft.copy(includeSomersD = it) }
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    CheckOption("Kendall's tau-b", draft.includeKendallTauB, Modifier.weight(1f)) { draft = draft.copy(includeKendallTauB = it) }
+                    CheckOption("Kendall's tau-c", draft.includeKendallTauC, Modifier.weight(1f)) { draft = draft.copy(includeKendallTauC = it) }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Nominal by Interval & Rank", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(Modifier.fillMaxWidth()) {
+                    CheckOption("Spearman correlation", draft.includeSpearman, Modifier.weight(1f)) { draft = draft.copy(includeSpearman = it) }
+                    CheckOption("Eta", draft.includeEta, Modifier.weight(1f)) { draft = draft.copy(includeEta = it) }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 CheckOption("Kappa (Cohen's Kappa agreement)", draft.includeKappa, Modifier.fillMaxWidth()) {
                     draft = draft.copy(includeKappa = it)
                 }

@@ -130,7 +130,12 @@ object ExpressionEvaluator {
         // Distribution
         SpssFunctionSpec("NORMAL", "Distribution", "NORMAL(?)", "Normal deviate with mean 0 and specified SD."),
         SpssFunctionSpec("UNIFORM", "Distribution", "UNIFORM(?)", "Uniform pseudo-random number in [0, max)."),
-        SpssFunctionSpec("CDF.NORMAL", "Distribution", "CDF.NORMAL(?, ?, ?)", "Cumulative normal probability (x, mean, sd).")
+        SpssFunctionSpec("RV.UNIFORM", "Distribution", "RV.UNIFORM(?, ?)", "Uniform random variate on [min, max)."),
+        SpssFunctionSpec("RV.NORMAL", "Distribution", "RV.NORMAL(?, ?)", "Normal random variate with mean and SD."),
+        SpssFunctionSpec("RV.BINOM", "Distribution", "RV.BINOM(?, ?)", "Binomial random variate (n trials, probability p)."),
+        SpssFunctionSpec("RV.POISSON", "Distribution", "RV.POISSON(?)", "Poisson random variate with mean lambda."),
+        SpssFunctionSpec("CDF.NORMAL", "Distribution", "CDF.NORMAL(?, ?, ?)", "Cumulative normal probability (x, mean, sd)."),
+        SpssFunctionSpec("IDF.NORMAL", "Distribution", "IDF.NORMAL(?, ?, ?)", "Inverse normal CDF quantile (p, mean, sd).")
     )
 
     interface CompiledExpression {
@@ -139,22 +144,24 @@ object ExpressionEvaluator {
 
     private class CompiledExpressionImpl(
         private val tokens: List<Tok>,
-        private val varMap: Map<String, com.example.model.VariableDef>
+        private val varMap: Map<String, com.example.model.VariableDef>,
+        private val rng: kotlin.random.Random
     ) : CompiledExpression {
         override fun evaluate(row: Map<String, String>, rowIndex: Int): ExprValue {
             if (tokens.isEmpty()) return ExprValue.Missing
-            val parser = Parser(tokens, row, varMap, rowIndex)
+            val parser = Parser(tokens, row, varMap, rowIndex, rng)
             return runCatching { parser.parseOr() }.getOrElse { ExprValue.Missing }
         }
     }
 
     fun compile(expression: String, dataset: Dataset): CompiledExpression {
-        if (expression.isBlank()) return CompiledExpressionImpl(emptyList(), emptyMap())
+        val rng = SpssRandomState.createRandom()
+        if (expression.isBlank()) return CompiledExpressionImpl(emptyList(), emptyMap(), rng)
         val varMap = HashMap<String, com.example.model.VariableDef>(dataset.variables.size * 2)
         for (v in dataset.variables) {
             varMap[v.name.uppercase(Locale.US)] = v
         }
-        return CompiledExpressionImpl(tokenize(expression), varMap)
+        return CompiledExpressionImpl(tokenize(expression), varMap, rng)
     }
 
     fun evaluate(expression: String, row: Map<String, String>, dataset: Dataset, rowIndex: Int = 0): ExprValue {
@@ -239,7 +246,8 @@ object ExpressionEvaluator {
         private val tokens: List<Tok>,
         private val row: Map<String, String>,
         private val varMap: Map<String, com.example.model.VariableDef>,
-        private val rowIndex: Int
+        private val rowIndex: Int,
+        private val rng: kotlin.random.Random
     ) {
         private var pos = 0
         private fun peek(): Tok? = tokens.getOrNull(pos)
@@ -404,7 +412,7 @@ object ExpressionEvaluator {
                 val millis = parseSpssDateMillis(raw)
                 if (millis != null) ExprValue.Num(millis / 1000.0) else ExprValue.Str(raw)
             } else {
-                raw.trim().toDoubleOrNull()?.let { ExprValue.Num(it) } ?: ExprValue.Str(raw)
+                com.example.model.toLocalizedDoubleOrNull(raw)?.let { ExprValue.Num(it) } ?: ExprValue.Str(raw)
             }
         }
 
@@ -563,14 +571,58 @@ object ExpressionEvaluator {
                 }
                 "UNIFORM" -> {
                     val max = args.firstOrNull()?.asDouble() ?: 1.0
-                    ExprValue.Num(Math.random() * max)
+                    ExprValue.Num(rng.nextDouble() * max)
                 }
                 "NORMAL" -> {
                     val sd = args.firstOrNull()?.asDouble() ?: 1.0
-                    val u1 = Math.random().coerceAtLeast(1e-9)
-                    val u2 = Math.random()
+                    val u1 = rng.nextDouble().coerceAtLeast(1e-12)
+                    val u2 = rng.nextDouble()
                     val z = sqrt(-2.0 * ln(u1)) * cos(2.0 * PI * u2)
                     ExprValue.Num(z * sd)
+                }
+                "RV.UNIFORM" -> {
+                    val min = args.getOrNull(0)?.asDouble() ?: return ExprValue.Missing
+                    val max = args.getOrNull(1)?.asDouble() ?: return ExprValue.Missing
+                    ExprValue.Num(min + rng.nextDouble() * (max - min))
+                }
+                "RV.NORMAL" -> {
+                    val mean = args.getOrNull(0)?.asDouble() ?: return ExprValue.Missing
+                    val sd = args.getOrNull(1)?.asDouble()?.takeIf { it >= 0.0 } ?: return ExprValue.Missing
+                    val u1 = rng.nextDouble().coerceAtLeast(1e-12)
+                    val u2 = rng.nextDouble()
+                    val z = sqrt(-2.0 * ln(u1)) * cos(2.0 * PI * u2)
+                    ExprValue.Num(mean + z * sd)
+                }
+                "RV.BINOM" -> {
+                    val nTrials = args.getOrNull(0)?.asDouble()?.toInt() ?: return ExprValue.Missing
+                    val p = args.getOrNull(1)?.asDouble() ?: return ExprValue.Missing
+                    if (nTrials < 0 || p !in 0.0..1.0) return ExprValue.Missing
+                    var successes = 0
+                    val capped = nTrials.coerceAtMost(100_000)
+                    for (t in 0 until capped) {
+                        if (rng.nextDouble() < p) successes++
+                    }
+                    ExprValue.Num(successes.toDouble())
+                }
+                "RV.POISSON" -> {
+                    val lambda = args.getOrNull(0)?.asDouble() ?: return ExprValue.Missing
+                    if (lambda < 0.0) return ExprValue.Missing
+                    val kVal = if (lambda <= 30.0) {
+                        val lBound = exp(-lambda)
+                        var k = 0
+                        var pProd = 1.0
+                        do {
+                            k++
+                            pProd *= rng.nextDouble()
+                        } while (pProd > lBound && k < 10_000)
+                        k - 1
+                    } else {
+                        val u1 = rng.nextDouble().coerceAtLeast(1e-12)
+                        val u2 = rng.nextDouble()
+                        val z = sqrt(-2.0 * ln(u1)) * cos(2.0 * PI * u2)
+                        round(lambda + sqrt(lambda) * z).toInt().coerceAtLeast(0)
+                    }
+                    ExprValue.Num(kVal.toDouble())
                 }
                 "CDF.NORMAL" -> {
                     val x = args.getOrNull(0)?.asDouble() ?: return ExprValue.Missing
@@ -578,6 +630,14 @@ object ExpressionEvaluator {
                     val sd = args.getOrNull(2)?.asDouble()?.takeIf { it > 0 } ?: 1.0
                     val z = (x - mean) / sd
                     ExprValue.Num(0.5 * (1.0 + erfApprox(z / sqrt(2.0))))
+                }
+                "IDF.NORMAL" -> {
+                    val p = args.getOrNull(0)?.asDouble() ?: return ExprValue.Missing
+                    val mean = args.getOrNull(1)?.asDouble() ?: 0.0
+                    val sd = args.getOrNull(2)?.asDouble()?.takeIf { it > 0.0 } ?: return ExprValue.Missing
+                    if (p <= 0.0 || p >= 1.0) return ExprValue.Missing
+                    val z = ProbabilityDistributions.normalInv(p)
+                    ExprValue.Num(mean + z * sd)
                 }
                 else -> ExprValue.Missing
             }

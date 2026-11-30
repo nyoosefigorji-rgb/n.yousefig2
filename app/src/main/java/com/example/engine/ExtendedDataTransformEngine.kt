@@ -647,93 +647,104 @@ object ExtendedDataTransformEngine {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val cleanTarget = targetVarName.trim().replace(" ", "_").ifBlank { "count_var" }
         val resolvedSources = sourceVars.mapNotNull { dataset.getVariable(it) }
-        val tokens = valuesSpec.split(Regex("[,;\\s]+")).filter { it.isNotBlank() }
+        val estMem = MemoryResourceGuard.estimateOperationMemoryBytes(dataset.cases.size, dataset.variables.size + 1, 16.0)
+        if (!MemoryResourceGuard.canSafelyAllocate(estMem)) {
+            return ProcedureWithDatasetResult(
+                OutputSection(title = "Count Values within Cases", nodes = listOf(OutputNode.TextNode(title = "Memory Guard", body = "Insufficient free memory (${MemoryResourceGuard.runtimeMemorySummary()})."))),
+                null
+            )
+        }
+        try {
+            val tokens = valuesSpec.split(Regex("[,;\\s]+")).filter { it.isNotBlank() }
 
-        // Parse matchers: exact numbers, ranges like 1..5 or 1 thru 5, or exact string
-        val matchers: List<(String?) -> Boolean> = tokens.map { tok ->
-            val rangeParts = tok.split("..").takeIf { it.size == 2 }
-                ?: tok.lowercase(Locale.US).split("thru").takeIf { it.size == 2 }
-            if (rangeParts != null) {
-                val lo = rangeParts[0].toLocalizedDoubleOrNull()
-                val hi = rangeParts[1].toLocalizedDoubleOrNull()
-                if (lo != null && hi != null) {
-                    val a = minOf(lo, hi)
-                    val b = maxOf(lo, hi)
+            // Parse matchers: exact numbers, ranges like 1..5 or 1 thru 5, or exact string
+            val matchers: List<(String?) -> Boolean> = tokens.map { tok ->
+                val rangeParts = tok.split("..").takeIf { it.size == 2 }
+                    ?: tok.lowercase(Locale.US).split("thru").takeIf { it.size == 2 }
+                if (rangeParts != null) {
+                    val lo = rangeParts[0].toLocalizedDoubleOrNull()
+                    val hi = rangeParts[1].toLocalizedDoubleOrNull()
+                    if (lo != null && hi != null) {
+                        val a = minOf(lo, hi)
+                        val b = maxOf(lo, hi)
+                        val pred: (String?) -> Boolean = { raw ->
+                            val d = raw.toLocalizedDoubleOrNull()
+                            d != null && d >= a && d <= b
+                        }
+                        pred
+                    } else {
+                        val pred: (String?) -> Boolean = { raw -> raw?.trim() == tok }
+                        pred
+                    }
+                } else {
+                    val targetNum = tok.toLocalizedDoubleOrNull()
                     val pred: (String?) -> Boolean = { raw ->
-                        val d = raw.toLocalizedDoubleOrNull()
-                        d != null && d >= a && d <= b
+                        if (raw == null) false
+                        else if (targetNum != null) raw.toLocalizedDoubleOrNull() == targetNum
+                        else raw.trim() == tok
                     }
                     pred
-                } else {
-                    val pred: (String?) -> Boolean = { raw -> raw?.trim() == tok }
-                    pred
                 }
-            } else {
-                val targetNum = tok.toLocalizedDoubleOrNull()
-                val pred: (String?) -> Boolean = { raw ->
-                    if (raw == null) false
-                    else if (targetNum != null) raw.toLocalizedDoubleOrNull() == targetNum
-                    else raw.trim() == tok
-                }
-                pred
             }
-        }
 
-        val targetDef = VariableDef(
-            name = cleanTarget,
-            type = VariableType.NUMERIC,
-            width = 6,
-            decimals = 0,
-            label = targetLabel.ifBlank { "Count of ($valuesSpec)" },
-            measure = MeasurementLevel.SCALE
-        )
-        val newVars = if (dataset.variables.any { it.name.equals(cleanTarget, ignoreCase = true) }) {
-            dataset.variables.map { if (it.name.equals(cleanTarget, ignoreCase = true)) targetDef.copy(name = it.name) else it }
-        } else {
-            dataset.variables + targetDef
-        }
-        val actualTargetName = newVars.first { it.name.equals(cleanTarget, ignoreCase = true) }.name
-        var totalHits = 0L
-
-        val updatedCases = CompactRowMap.updateColumnAcrossCases(
-            cases = dataset.cases,
-            variableNames = newVars.map { it.name },
-            targetCol = actualTargetName
-        ) { rIdx, row ->
-            EngineCancellation.checkInterrupt(rIdx)
-            var cnt = 0
-            for (sv in resolvedSources) {
-                val raw = row[sv.name]
-                if (sv.isMissingValue(raw)) continue
-                if (matchers.any { it(raw) }) cnt++
-            }
-            totalHits += cnt
-            cnt.toString()
-        }
-
-        val updatedDs = dataset.copy(variables = newVars, cases = updatedCases)
-        val records = listOf(
-            PivotRecord(mapOf("Summary" to "Target Variable"), mapOf("Value" to actualTargetName)),
-            PivotRecord(mapOf("Summary" to "Variables Scanned"), mapOf("Value" to resolvedSources.joinToString(", ") { it.name })),
-            PivotRecord(mapOf("Summary" to "Criteria"), mapOf("Value" to valuesSpec)),
-            PivotRecord(mapOf("Summary" to "Cases Processed"), mapOf("Value" to dataset.cases.size.toString())),
-            PivotRecord(mapOf("Summary" to "Total Matched Occurrences"), mapOf("Value" to totalHits.toString()))
-        )
-        val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Count Occurrences of Values within Cases"))
-        if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
-        nodes.add(
-            OutputNode.PivotTableNode(
-                label = "Count Summary",
-                title = "Count Within Cases Summary",
-                allDimensions = listOf("Summary"),
-                rowDimensions = listOf("Summary"),
-                colDimensions = emptyList(),
-                metricColumns = listOf("Value"),
-                records = records,
-                tableLookStyle = look
+            val targetDef = VariableDef(
+                name = cleanTarget,
+                type = VariableType.NUMERIC,
+                width = 6,
+                decimals = 0,
+                label = targetLabel.ifBlank { "Count of ($valuesSpec)" },
+                measure = MeasurementLevel.SCALE
             )
-        )
-        return ProcedureWithDatasetResult(OutputSection(title = "Count Values within Cases", nodes = nodes), updatedDs)
+            val newVars = if (dataset.variables.any { it.name.equals(cleanTarget, ignoreCase = true) }) {
+                dataset.variables.map { if (it.name.equals(cleanTarget, ignoreCase = true)) targetDef.copy(name = it.name) else it }
+            } else {
+                dataset.variables + targetDef
+            }
+            val actualTargetName = newVars.first { it.name.equals(cleanTarget, ignoreCase = true) }.name
+            var totalHits = 0L
+
+            val updatedCases = CompactRowMap.updateColumnAcrossCases(
+                cases = dataset.cases,
+                variableNames = newVars.map { it.name },
+                targetCol = actualTargetName
+            ) { rIdx, row ->
+                EngineCancellation.checkInterrupt(rIdx)
+                var cnt = 0
+                for (sv in resolvedSources) {
+                    val raw = row[sv.name]
+                    if (sv.isMissingValue(raw)) continue
+                    if (matchers.any { it(raw) }) cnt++
+                }
+                totalHits += cnt
+                cnt.toString()
+            }
+
+            val updatedDs = dataset.copy(variables = newVars, cases = updatedCases)
+            val records = listOf(
+                PivotRecord(mapOf("Summary" to "Target Variable"), mapOf("Value" to actualTargetName)),
+                PivotRecord(mapOf("Summary" to "Variables Scanned"), mapOf("Value" to resolvedSources.joinToString(", ") { it.name })),
+                PivotRecord(mapOf("Summary" to "Criteria"), mapOf("Value" to valuesSpec)),
+                PivotRecord(mapOf("Summary" to "Cases Processed"), mapOf("Value" to dataset.cases.size.toString())),
+                PivotRecord(mapOf("Summary" to "Total Matched Occurrences"), mapOf("Value" to totalHits.toString()))
+            )
+            val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Count Occurrences of Values within Cases"))
+            if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
+            nodes.add(
+                OutputNode.PivotTableNode(
+                    label = "Count Summary",
+                    title = "Count Within Cases Summary",
+                    allDimensions = listOf("Summary"),
+                    rowDimensions = listOf("Summary"),
+                    colDimensions = emptyList(),
+                    metricColumns = listOf("Value"),
+                    records = records,
+                    tableLookStyle = look
+                )
+            )
+            return ProcedureWithDatasetResult(OutputSection(title = "Count Values within Cases", nodes = nodes), updatedDs)
+        } finally {
+            MemoryResourceGuard.releaseAfterProcedure()
+        }
     }
 
     /** Transform > Automatic Recode... */
@@ -748,102 +759,113 @@ object ExtendedDataTransformEngine {
     ): ProcedureWithDatasetResult {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val resolvedSrc = sourceVarNames.mapNotNull { dataset.getVariable(it) }
-        val newVars = dataset.variables.toMutableList()
-        val columnUpdates = HashMap<String, Array<String>>()
-        val mappingRecords = mutableListOf<PivotRecord>()
-        val n = dataset.cases.size
+        val estMem = MemoryResourceGuard.estimateOperationMemoryBytes(dataset.cases.size, dataset.variables.size + resolvedSrc.size, 18.0)
+        if (!MemoryResourceGuard.canSafelyAllocate(estMem)) {
+            return ProcedureWithDatasetResult(
+                OutputSection(title = "Automatic Recode", nodes = listOf(OutputNode.TextNode(title = "Memory Guard", body = "Insufficient free memory (${MemoryResourceGuard.runtimeMemorySummary()})."))),
+                null
+            )
+        }
+        try {
+            val newVars = dataset.variables.toMutableList()
+            val columnUpdates = HashMap<String, Array<String>>()
+            val mappingRecords = mutableListOf<PivotRecord>()
+            val n = dataset.cases.size
 
-        resolvedSrc.forEachIndexed { idx, srcVar ->
-            val desiredTarget = targetVarNames.getOrNull(idx)?.trim()?.replace(" ", "_")?.takeIf { it.isNotBlank() }
-                ?: uniqueVarName("${srcVar.name}_rec", newVars)
+            resolvedSrc.forEachIndexed { idx, srcVar ->
+                val desiredTarget = targetVarNames.getOrNull(idx)?.trim()?.replace(" ", "_")?.takeIf { it.isNotBlank() }
+                    ?: uniqueVarName("${srcVar.name}_rec", newVars)
 
-            val distinctSet = LinkedHashSet<String>()
-            for (rIdx in 0 until n) {
-                EngineCancellation.checkInterrupt(rIdx)
-                val raw = dataset.cases[rIdx][srcVar.name]
-                if (srcVar.isMissingValue(raw)) continue
-                val clean = raw.orEmpty().trim()
-                if (treatBlankStringAsMissing && clean.isEmpty()) continue
-                distinctSet.add(clean)
-            }
+                val distinctSet = LinkedHashSet<String>()
+                for (rIdx in 0 until n) {
+                    EngineCancellation.checkInterrupt(rIdx)
+                    val raw = dataset.cases[rIdx][srcVar.name]
+                    if (srcVar.isMissingValue(raw)) continue
+                    val clean = raw.orEmpty().trim()
+                    if (treatBlankStringAsMissing && clean.isEmpty()) continue
+                    distinctSet.add(clean)
+                }
 
-            val sortedVals = EngineOptimizations.sortedWithNumericKeys(distinctSet).let {
-                if (ascendingOrder) it else it.reversed()
-            }
-            val codeMap = LinkedHashMap<String, Int>(sortedVals.size * 2)
-            val valLabels = LinkedHashMap<String, String>(sortedVals.size * 2)
-            sortedVals.forEachIndexed { cIdx, oldVal ->
-                val code = cIdx + 1
-                codeMap[oldVal] = code
-                val displayOld = srcVar.valueLabels[oldVal] ?: oldVal
-                valLabels[code.toString()] = displayOld
-                mappingRecords.add(
-                    PivotRecord(
-                        dimensions = mapOf(
-                            "Source Variable" to srcVar.name,
-                            "Old Value" to displayOld
-                        ),
-                        metrics = mapOf(
-                            "New Variable" to desiredTarget,
-                            "New Code" to code.toString()
+                val sortedVals = EngineOptimizations.sortedWithNumericKeys(distinctSet).let {
+                    if (ascendingOrder) it else it.reversed()
+                }
+                val codeMap = LinkedHashMap<String, Int>(sortedVals.size * 2)
+                val valLabels = LinkedHashMap<String, String>(sortedVals.size * 2)
+                sortedVals.forEachIndexed { cIdx, oldVal ->
+                    val code = cIdx + 1
+                    codeMap[oldVal] = code
+                    val displayOld = srcVar.valueLabels[oldVal] ?: oldVal
+                    valLabels[code.toString()] = displayOld
+                    mappingRecords.add(
+                        PivotRecord(
+                            dimensions = mapOf(
+                                "Source Variable" to srcVar.name,
+                                "Old Value" to displayOld
+                            ),
+                            metrics = mapOf(
+                                "New Variable" to desiredTarget,
+                                "New Code" to code.toString()
+                            )
                         )
                     )
-                )
-            }
-
-            val outArr = Array(n) { rIdx ->
-                EngineCancellation.checkInterrupt(rIdx)
-                val raw = dataset.cases[rIdx][srcVar.name]
-                if (srcVar.isMissingValue(raw)) {
-                    ""
-                } else {
-                    val clean = raw.orEmpty().trim()
-                    if (treatBlankStringAsMissing && clean.isEmpty()) "" else (codeMap[clean]?.toString() ?: "")
                 }
-            }
-            columnUpdates[desiredTarget] = outArr
-            val targetDef = VariableDef(
-                name = desiredTarget,
-                type = VariableType.NUMERIC,
-                width = 6,
-                decimals = 0,
-                label = if (srcVar.label.isNotBlank()) "${srcVar.label} (Recoded)" else "${srcVar.name} (Recoded)",
-                valueLabels = valLabels,
-                measure = if (srcVar.measure == MeasurementLevel.SCALE) MeasurementLevel.ORDINAL else srcVar.measure
-            )
-            val existingIdx = newVars.indexOfFirst { it.name.equals(desiredTarget, ignoreCase = true) }
-            if (existingIdx >= 0) newVars[existingIdx] = targetDef else newVars.add(targetDef)
-        }
 
-        val allNames = newVars.map { it.name }
-        val colIndex = CompactRowMap.buildIndex(allNames)
-        val newCases = ArrayList<Map<String, String>>(n)
-        for (rIdx in 0 until n) {
-            EngineCancellation.checkInterrupt(rIdx)
-            val row = dataset.cases[rIdx]
-            val arr = Array(allNames.size) { cIdx ->
-                val vName = allNames[cIdx]
-                columnUpdates[vName]?.get(rIdx) ?: row[vName].orEmpty()
+                val outArr = Array(n) { rIdx ->
+                    EngineCancellation.checkInterrupt(rIdx)
+                    val raw = dataset.cases[rIdx][srcVar.name]
+                    if (srcVar.isMissingValue(raw)) {
+                        ""
+                    } else {
+                        val clean = raw.orEmpty().trim()
+                        if (treatBlankStringAsMissing && clean.isEmpty()) "" else (codeMap[clean]?.toString() ?: "")
+                    }
+                }
+                columnUpdates[desiredTarget] = outArr
+                val targetDef = VariableDef(
+                    name = desiredTarget,
+                    type = VariableType.NUMERIC,
+                    width = 6,
+                    decimals = 0,
+                    label = if (srcVar.label.isNotBlank()) "${srcVar.label} (Recoded)" else "${srcVar.name} (Recoded)",
+                    valueLabels = valLabels,
+                    measure = if (srcVar.measure == MeasurementLevel.SCALE) MeasurementLevel.ORDINAL else srcVar.measure
+                )
+                val existingIdx = newVars.indexOfFirst { it.name.equals(desiredTarget, ignoreCase = true) }
+                if (existingIdx >= 0) newVars[existingIdx] = targetDef else newVars.add(targetDef)
             }
-            newCases.add(CompactRowMap(colIndex, arr))
-        }
 
-        val updatedDs = dataset.copy(variables = newVars, cases = newCases)
-        val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Automatic Recode"))
-        if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
-        nodes.add(
-            OutputNode.PivotTableNode(
-                label = "Recode Mapping",
-                title = "Automatic Recode Mapping",
-                allDimensions = listOf("Source Variable", "Old Value"),
-                rowDimensions = listOf("Source Variable", "Old Value"),
-                colDimensions = emptyList(),
-                metricColumns = listOf("New Variable", "New Code"),
-                records = mappingRecords,
-                tableLookStyle = look
+            val allNames = newVars.map { it.name }
+            val colIndex = CompactRowMap.buildIndex(allNames)
+            val newCases = ArrayList<Map<String, String>>(n)
+            for (rIdx in 0 until n) {
+                EngineCancellation.checkInterrupt(rIdx)
+                val row = dataset.cases[rIdx]
+                val arr = Array(allNames.size) { cIdx ->
+                    val vName = allNames[cIdx]
+                    columnUpdates[vName]?.get(rIdx) ?: row[vName].orEmpty()
+                }
+                newCases.add(CompactRowMap(colIndex, arr))
+            }
+
+            val updatedDs = dataset.copy(variables = newVars, cases = newCases)
+            val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Automatic Recode"))
+            if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
+            nodes.add(
+                OutputNode.PivotTableNode(
+                    label = "Recode Mapping",
+                    title = "Automatic Recode Mapping",
+                    allDimensions = listOf("Source Variable", "Old Value"),
+                    rowDimensions = listOf("Source Variable", "Old Value"),
+                    colDimensions = emptyList(),
+                    metricColumns = listOf("New Variable", "New Code"),
+                    records = mappingRecords,
+                    tableLookStyle = look
+                )
             )
-        )
-        return ProcedureWithDatasetResult(OutputSection(title = "Automatic Recode", nodes = nodes), updatedDs)
+            return ProcedureWithDatasetResult(OutputSection(title = "Automatic Recode", nodes = nodes), updatedDs)
+        } finally {
+            MemoryResourceGuard.releaseAfterProcedure()
+        }
     }
 
     /** Transform > Rank Cases... */
@@ -855,140 +877,153 @@ object ExtendedDataTransformEngine {
         tieMode: RankTieMode,
         rankTypes: Set<RankFunctionType>,
         options: AppOptions,
-        syntaxUsed: String
+        syntaxUsed: String,
+        customTargetNames: Map<RankFunctionType, String> = emptyMap()
     ): ProcedureWithDatasetResult {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val resolved = varNames.mapNotNull { dataset.getVariable(it) }
         val byVar = byVarName?.let { dataset.getVariable(it) }
         val funcs = rankTypes.ifEmpty { setOf(RankFunctionType.RANK) }.toList()
         val n = dataset.cases.size
-        val activeIdx = dataset.getActiveIndices()
-
-        // Group active case indices by optional By variable
-        val groups = LinkedHashMap<String, PrimitiveIntBuffer>()
-        for (k in activeIdx.indices) {
-            EngineCancellation.checkInterrupt(k)
-            val rIdx = activeIdx[k]
-            val gKey = byVar?.let { dataset.cases[rIdx][it.name]?.trim().orEmpty() } ?: "__ALL__"
-            groups.getOrPut(gKey) { PrimitiveIntBuffer(32) }.add(rIdx)
+        val estMem = MemoryResourceGuard.estimateOperationMemoryBytes(n, dataset.variables.size + resolved.size * funcs.size, 20.0)
+        if (!MemoryResourceGuard.canSafelyAllocate(estMem)) {
+            return ProcedureWithDatasetResult(
+                OutputSection(title = "Rank Cases", nodes = listOf(OutputNode.TextNode(title = "Memory Guard", body = "Insufficient free memory (${MemoryResourceGuard.runtimeMemorySummary()})."))),
+                null
+            )
         }
+        try {
+            val activeIdx = dataset.getActiveIndices()
 
-        val newVars = dataset.variables.toMutableList()
-        val columnUpdates = HashMap<String, Array<String>>()
-        val summaryRecords = mutableListOf<PivotRecord>()
+            // Group active case indices by optional By variable
+            val groups = LinkedHashMap<String, PrimitiveIntBuffer>()
+            for (k in activeIdx.indices) {
+                EngineCancellation.checkInterrupt(k)
+                val rIdx = activeIdx[k]
+                val gKey = byVar?.let { dataset.cases[rIdx][it.name]?.trim().orEmpty() } ?: "__ALL__"
+                groups.getOrPut(gKey) { PrimitiveIntBuffer(32) }.add(rIdx)
+            }
 
-        for (srcVar in resolved) {
-            val col = dataset.getNumericColumn(srcVar.name)
-            for (fn in funcs) {
-                val targetName = uniqueVarName("${fn.prefix}${srcVar.name}".take(48), newVars)
-                val outArr = Array(n) { "" }
-                var rankedCount = 0
+            val newVars = dataset.variables.toMutableList()
+            val columnUpdates = HashMap<String, Array<String>>()
+            val summaryRecords = mutableListOf<PivotRecord>()
 
-                for ((_, buf) in groups) {
-                    val gIndices = buf.toIntArray()
-                    val validRows = PrimitiveIntBuffer(gIndices.size.coerceAtLeast(8))
-                    for (rIdx in gIndices) {
-                        if (!col[rIdx].isNaN()) validRows.add(rIdx)
-                    }
-                    val validArr = validRows.toIntArray()
-                    val m = validArr.size
-                    if (m == 0) continue
-                    rankedCount += m
+            for (srcVar in resolved) {
+                val col = dataset.getNumericColumn(srcVar.name)
+                for (fn in funcs) {
+                    val requestedName = if (resolved.size == 1) customTargetNames[fn]?.trim()?.replace(" ", "_")?.takeIf { it.isNotBlank() } else null
+                    val targetName = uniqueVarName((requestedName ?: "${fn.prefix}${srcVar.name}").take(48), newVars)
+                    val outArr = Array(n) { "" }
+                    var rankedCount = 0
 
-                    val order = Array(m) { it }
-                    Arrays.sort(order) { a, b ->
-                        val va = col[validArr[a]]
-                        val vb = col[validArr[b]]
-                        if (ascendingRank1Smallest) va.compareTo(vb) else vb.compareTo(va)
-                    }
-
-                    val ranks = DoubleArray(m)
-                    var i = 0
-                    while (i < m) {
-                        EngineCancellation.checkInterrupt(i)
-                        var j = i
-                        while (j + 1 < m && col[validArr[order[j + 1]]] == col[validArr[order[i]]]) j++
-                        val rVal = when (tieMode) {
-                            RankTieMode.MEAN -> 0.5 * (i + j) + 1.0
-                            RankTieMode.LOW -> (i + 1).toDouble()
-                            RankTieMode.HIGH -> (j + 1).toDouble()
-                            RankTieMode.SEQUENTIAL -> (i + 1).toDouble()
+                    for ((_, buf) in groups) {
+                        val gIndices = buf.toIntArray()
+                        val validRows = PrimitiveIntBuffer(gIndices.size.coerceAtLeast(8))
+                        for (rIdx in gIndices) {
+                            if (!col[rIdx].isNaN()) validRows.add(rIdx)
                         }
-                        if (tieMode == RankTieMode.SEQUENTIAL) {
-                            for (k in i..j) ranks[order[k]] = (k + 1).toDouble()
-                        } else {
-                            for (k in i..j) ranks[order[k]] = rVal
-                        }
-                        i = j + 1
-                    }
+                        val validArr = validRows.toIntArray()
+                        val m = validArr.size
+                        if (m == 0) continue
+                        rankedCount += m
 
-                    for (k in 0 until m) {
-                        val r = ranks[k]
-                        val outVal = when (fn) {
-                            RankFunctionType.RANK -> r
-                            RankFunctionType.FRACTIONAL_PERCENT -> (r / m.toDouble()) * 100.0
-                            RankFunctionType.NORMAL_BLOM -> {
-                                val p = ((r - 0.375) / (m + 0.25)).coerceIn(1e-6, 1.0 - 1e-6)
-                                ProbabilityDistributions.normalInv(p)
+                        val order = Array(m) { it }
+                        Arrays.sort(order) { a, b ->
+                            val va = col[validArr[a]]
+                            val vb = col[validArr[b]]
+                            if (ascendingRank1Smallest) va.compareTo(vb) else vb.compareTo(va)
+                        }
+
+                        val ranks = DoubleArray(m)
+                        var i = 0
+                        while (i < m) {
+                            EngineCancellation.checkInterrupt(i)
+                            var j = i
+                            while (j + 1 < m && col[validArr[order[j + 1]]] == col[validArr[order[i]]]) j++
+                            val rVal = when (tieMode) {
+                                RankTieMode.MEAN -> 0.5 * (i + j) + 1.0
+                                RankTieMode.LOW -> (i + 1).toDouble()
+                                RankTieMode.HIGH -> (j + 1).toDouble()
+                                RankTieMode.SEQUENTIAL -> (i + 1).toDouble()
                             }
+                            if (tieMode == RankTieMode.SEQUENTIAL) {
+                                for (k in i..j) ranks[order[k]] = (k + 1).toDouble()
+                            } else {
+                                for (k in i..j) ranks[order[k]] = rVal
+                            }
+                            i = j + 1
                         }
-                        outArr[validArr[k]] = formatCleanDecimal(outVal, 4)
-                    }
-                }
 
-                columnUpdates[targetName] = outArr
-                newVars.add(
-                    VariableDef(
-                        name = targetName,
-                        type = VariableType.NUMERIC,
-                        width = 10,
-                        decimals = 3,
-                        label = "${fn.label} of ${srcVar.name}",
-                        measure = MeasurementLevel.SCALE
-                    )
-                )
-                summaryRecords.add(
-                    PivotRecord(
-                        dimensions = mapOf("Source Variable" to srcVar.name, "Rank Type" to fn.label),
-                        metrics = mapOf(
-                            "New Variable" to targetName,
-                            "Ranked Cases" to rankedCount.toString(),
-                            "Direction" to if (ascendingRank1Smallest) "Smallest = 1" else "Largest = 1"
+                        for (k in 0 until m) {
+                            val r = ranks[k]
+                            val outVal = when (fn) {
+                                RankFunctionType.RANK -> r
+                                RankFunctionType.FRACTIONAL_PERCENT -> (r / m.toDouble()) * 100.0
+                                RankFunctionType.NORMAL_BLOM -> {
+                                    val p = ((r - 0.375) / (m + 0.25)).coerceIn(1e-6, 1.0 - 1e-6)
+                                    ProbabilityDistributions.normalInv(p)
+                                }
+                            }
+                            outArr[validArr[k]] = formatCleanDecimal(outVal, 4)
+                        }
+                    }
+
+                    columnUpdates[targetName] = outArr
+                    newVars.add(
+                        VariableDef(
+                            name = targetName,
+                            type = VariableType.NUMERIC,
+                            width = 10,
+                            decimals = 3,
+                            label = "${fn.label} of ${srcVar.name}",
+                            measure = MeasurementLevel.SCALE
                         )
                     )
+                    summaryRecords.add(
+                        PivotRecord(
+                            dimensions = mapOf("Source Variable" to srcVar.name, "Rank Type" to fn.label),
+                            metrics = mapOf(
+                                "New Variable" to targetName,
+                                "Ranked Cases" to rankedCount.toString(),
+                                "Direction" to if (ascendingRank1Smallest) "Smallest = 1" else "Largest = 1"
+                            )
+                        )
+                    )
+                }
+            }
+
+            val allNames = newVars.map { it.name }
+            val colIndex = CompactRowMap.buildIndex(allNames)
+            val newCases = ArrayList<Map<String, String>>(n)
+            for (rIdx in 0 until n) {
+                EngineCancellation.checkInterrupt(rIdx)
+                val row = dataset.cases[rIdx]
+                val arr = Array(allNames.size) { cIdx ->
+                    val vName = allNames[cIdx]
+                    columnUpdates[vName]?.get(rIdx) ?: row[vName].orEmpty()
+                }
+                newCases.add(CompactRowMap(colIndex, arr))
+            }
+
+            val updatedDs = dataset.copy(variables = newVars, cases = newCases)
+            val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Rank Cases"))
+            if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
+            nodes.add(
+                OutputNode.PivotTableNode(
+                    label = "Created Rank Variables",
+                    title = "Rank Cases Summary",
+                    allDimensions = listOf("Source Variable", "Rank Type"),
+                    rowDimensions = listOf("Source Variable", "Rank Type"),
+                    colDimensions = emptyList(),
+                    metricColumns = listOf("New Variable", "Ranked Cases", "Direction"),
+                    records = summaryRecords,
+                    tableLookStyle = look
                 )
-            }
-        }
-
-        val allNames = newVars.map { it.name }
-        val colIndex = CompactRowMap.buildIndex(allNames)
-        val newCases = ArrayList<Map<String, String>>(n)
-        for (rIdx in 0 until n) {
-            EngineCancellation.checkInterrupt(rIdx)
-            val row = dataset.cases[rIdx]
-            val arr = Array(allNames.size) { cIdx ->
-                val vName = allNames[cIdx]
-                columnUpdates[vName]?.get(rIdx) ?: row[vName].orEmpty()
-            }
-            newCases.add(CompactRowMap(colIndex, arr))
-        }
-
-        val updatedDs = dataset.copy(variables = newVars, cases = newCases)
-        val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Rank Cases"))
-        if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
-        nodes.add(
-            OutputNode.PivotTableNode(
-                label = "Created Rank Variables",
-                title = "Rank Cases Summary",
-                allDimensions = listOf("Source Variable", "Rank Type"),
-                rowDimensions = listOf("Source Variable", "Rank Type"),
-                colDimensions = emptyList(),
-                metricColumns = listOf("New Variable", "Ranked Cases", "Direction"),
-                records = summaryRecords,
-                tableLookStyle = look
             )
-        )
-        return ProcedureWithDatasetResult(OutputSection(title = "Rank Cases", nodes = nodes), updatedDs)
+            return ProcedureWithDatasetResult(OutputSection(title = "Rank Cases", nodes = nodes), updatedDs)
+        } finally {
+            MemoryResourceGuard.releaseAfterProcedure()
+        }
     }
 
     /** Transform > Random Number Generators... (Configure seed & optionally generate random column in dataset) */

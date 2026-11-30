@@ -118,7 +118,7 @@ object PsychStatsAdvancedEngine {
             EngineCancellation.checkInterrupt(rIdx++)
             val yRaw = r[dv.name]
             if (dv.isMissingValue(yRaw)) continue
-            val y = yRaw?.trim()?.toDoubleOrNull() ?: continue
+            val y = com.example.model.toLocalizedDoubleOrNull(yRaw) ?: continue
 
             var ok = true
             val fKeys = ArrayList<String>(factors.size)
@@ -137,7 +137,7 @@ object PsychStatsAdvancedEngine {
                 val cv = covariates[ci]
                 val rawC = r[cv.name]
                 if (cv.isMissingValue(rawC)) { ok = false; break }
-                val cNum = rawC?.trim()?.toDoubleOrNull()
+                val cNum = com.example.model.toLocalizedDoubleOrNull(rawC)
                 if (cNum == null) { ok = false; break }
                 covArr[ci] = cNum
             }
@@ -681,12 +681,13 @@ object PsychStatsAdvancedEngine {
                             for (j in 0 until gCount) {
                                 if (i == j) continue
                                 val diff = lvlMeans[i] - lvlMeans[j]
-                                val sePair = if (method == PostHocMethod.GAMES_HOWELL) {
+                                val isUnequalVar = method == PostHocMethod.GAMES_HOWELL || method == PostHocMethod.TAMHANE_T2
+                                val sePair = if (isUnequalVar) {
                                     sqrt(lvlVars[i] / lvlNs[i] + lvlVars[j] / lvlNs[j]).coerceAtLeast(1e-12)
                                 } else {
                                     sqrt(msError * (1.0 / lvlNs[i] + 1.0 / lvlNs[j])).coerceAtLeast(1e-12)
                                 }
-                                val dfPair = if (method == PostHocMethod.GAMES_HOWELL) {
+                                val dfPair = if (isUnequalVar) {
                                     val a = lvlVars[i] / lvlNs[i]; val b = lvlVars[j] / lvlNs[j]
                                     ((a + b).pow(2) / ((a * a) / (lvlNs[i] - 1).coerceAtLeast(1) + (b * b) / (lvlNs[j] - 1).coerceAtLeast(1))).coerceAtLeast(1.0)
                                 } else dfError.toDouble()
@@ -695,6 +696,7 @@ object PsychStatsAdvancedEngine {
                                 val pAdj = when (method) {
                                     PostHocMethod.LSD -> rawP
                                     PostHocMethod.BONFERRONI -> (rawP * numPairs).coerceAtMost(1.0)
+                                    PostHocMethod.TAMHANE_T2 -> (1.0 - (1.0 - rawP).pow(numPairs.toDouble())).coerceIn(rawP, 1.0)
                                     PostHocMethod.SCHEFFE -> ProbabilityDistributions.pValueF((tPair * tPair) / (gCount - 1), (gCount - 1).toDouble(), dfError.toDouble())
                                     PostHocMethod.TUKEY, PostHocMethod.GAMES_HOWELL -> {
                                         val pBase = ProbabilityDistributions.pValueF(tPair * tPair, 1.0, dfPair)
@@ -705,6 +707,10 @@ object PsychStatsAdvancedEngine {
                                 val star = if (pAdj < cleanAlpha) "*" else ""
                                 val mult = when (method) {
                                     PostHocMethod.BONFERRONI -> ProbabilityDistributions.tCritical(dfPair, cleanAlpha / numPairs.coerceAtLeast(1))
+                                    PostHocMethod.TAMHANE_T2 -> {
+                                        val sidakAlpha = (1.0 - (1.0 - cleanAlpha).pow(1.0 / numPairs.coerceAtLeast(1))).coerceIn(1e-6, 0.5)
+                                        ProbabilityDistributions.tCritical(dfPair, sidakAlpha)
+                                    }
                                     PostHocMethod.SCHEFFE -> ProbabilityDistributions.tCritical(dfPair, cleanAlpha / gCount.coerceAtLeast(2))
                                     else -> ProbabilityDistributions.tCritical(dfPair, cleanAlpha)
                                 }
@@ -853,7 +859,7 @@ object PsychStatsAdvancedEngine {
             for (cv in covVars) {
                 val xr = row[cv.name]
                 if (cv.isMissingValue(xr)) { ok = false; break }
-                if (cv.name !in catSet && xr?.trim()?.toDoubleOrNull() == null) { ok = false; break }
+                if (cv.name !in catSet && com.example.model.toLocalizedDoubleOrNull(xr) == null) { ok = false; break }
                 if (cv.name in catSet && xr.isNullOrBlank()) { ok = false; break }
             }
             if (ok) {
@@ -1454,14 +1460,14 @@ object PsychStatsAdvancedEngine {
                 val gKey = gr.orEmpty().trim()
                 if (gKey.isEmpty()) continue
                 if (groupMin != null && groupMax != null) {
-                    val gNum = gKey.toDoubleOrNull() ?: continue
+                    val gNum = com.example.model.toLocalizedDoubleOrNull(gKey) ?: continue
                     if (gNum < groupMin || gNum > groupMax) continue
                 }
                 var ok = true
                 for (j in 0 until p) {
                     val xr = r[indVars[j].name]
                     if (indVars[j].isMissingValue(xr)) { ok = false; break }
-                    val d = xr?.trim()?.toDoubleOrNull()
+                    val d = com.example.model.toLocalizedDoubleOrNull(xr)
                     if (d == null) { ok = false; break }
                     tmp[j] = d
                 }

@@ -31,7 +31,8 @@ import kotlinx.coroutines.launch
 fun DuplicateCasesDialog(
     dataset: Dataset,
     onDismiss: () -> Unit,
-    onRun: (List<String>, String, String?, Boolean) -> Unit
+    onRun: (List<String>, String, String?, Boolean) -> Unit,
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     var matchVars by remember { mutableStateOf(listOf<String>()) }
     var indicatorName by remember { mutableStateOf("PrimaryLast") }
@@ -45,6 +46,13 @@ fun DuplicateCasesDialog(
         onDismiss = onDismiss,
         okEnabled = matchVars.isNotEmpty() && indicatorName.isNotBlank(),
         onOk = { onRun(matchVars, indicatorName.trim(), if (createSeq && seqName.isNotBlank()) seqName.trim() else null, keepLast) },
+        onPaste = {
+            val varsStr = matchVars.joinToString(" ")
+            val seqLine = if (createSeq && seqName.isNotBlank()) "\n  /MATCHSEQUENCE=${seqName.trim()}" else ""
+            onPasteSyntax(
+                "SORT CASES BY $varsStr (A).\nMATCH FILES /FILE=* /BY $varsStr /${if (keepLast) "LAST" else "FIRST"}=${indicatorName.trim()}$seqLine."
+            )
+        },
         onReset = { matchVars = emptyList(); indicatorName = "PrimaryLast"; createSeq = true; seqName = "MatchSequence"; keepLast = true }
     ) {
         MultiVariableTransferBox(dataset.variables, matchVars, "Define matching cases by:", { matchVars = matchVars + it }, { matchVars = matchVars - it })
@@ -71,7 +79,8 @@ fun DuplicateCasesDialog(
 fun UnusualCasesDialog(
     dataset: Dataset,
     onDismiss: () -> Unit,
-    onRun: (List<String>, Int) -> Unit
+    onRun: (List<String>, Int) -> Unit,
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
     var vars by remember { mutableStateOf(listOf<String>()) }
@@ -83,6 +92,10 @@ fun UnusualCasesDialog(
         onDismiss = onDismiss,
         okEnabled = vars.isNotEmpty(),
         onOk = { onRun(vars, (com.example.model.toLocalizedIntOrNull(peersStr) ?: 3).coerceIn(1, 10)) },
+        onPaste = {
+            val k = (com.example.model.toLocalizedIntOrNull(peersStr) ?: 3).coerceIn(1, 10)
+            onPasteSyntax("DETECTANOMALY /VARIABLES=${vars.joinToString(" ")} /CRITERIA PEERGROUPS=$k.")
+        },
         onReset = { vars = emptyList(); peersStr = "3" }
     ) {
         MultiVariableTransferBox(numVars, vars, "Analysis Variables:", { vars = vars + it }, { vars = vars - it })
@@ -94,7 +107,8 @@ fun UnusualCasesDialog(
 @Composable
 fun SortVariablesDialog(
     onDismiss: () -> Unit,
-    onRun: (VariableSortCriterion, Boolean) -> Unit
+    onRun: (VariableSortCriterion, Boolean) -> Unit,
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     var criterion by remember { mutableStateOf(VariableSortCriterion.NAME) }
     var ascending by remember { mutableStateOf(true) }
@@ -103,7 +117,10 @@ fun SortVariablesDialog(
         title = "Sort Variables",
         subtitle = "Data > Sort Variables...",
         onDismiss = onDismiss,
-        onOk = { onRun(criterion, ascending) }
+        onOk = { onRun(criterion, ascending) },
+        onPaste = {
+            onPasteSyntax("SORT VARIABLES BY ${criterion.name} (${if (ascending) "A" else "D"}). ")
+        }
     ) {
         Text("Sort Variables By Attribute:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         VariableSortCriterion.entries.forEach { c ->
@@ -130,7 +147,8 @@ fun SortVariablesDialog(
 fun TransposeDialog(
     dataset: Dataset,
     onDismiss: () -> Unit,
-    onRun: (List<String>, String?) -> Unit
+    onRun: (List<String>, String?) -> Unit,
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     var vars by remember { mutableStateOf(dataset.variables.map { it.name }) }
     var nameVar by remember { mutableStateOf<String?>(null) }
@@ -141,6 +159,10 @@ fun TransposeDialog(
         onDismiss = onDismiss,
         okEnabled = vars.isNotEmpty(),
         onOk = { onRun(vars, nameVar) },
+        onPaste = {
+            val nameClause = if (nameVar != null) " /NEWNAMES=$nameVar" else ""
+            onPasteSyntax("FLIP VARIABLES=${vars.joinToString(" ")}$nameClause.")
+        },
         onReset = { vars = dataset.variables.map { it.name }; nameVar = null }
     ) {
         MultiVariableTransferBox(dataset.variables, vars, "Variable(s) to Transpose:", { vars = vars + it }, { vars = vars - it })
@@ -153,7 +175,8 @@ fun TransposeDialog(
 fun CopyDatasetDialog(
     currentName: String,
     onDismiss: () -> Unit,
-    onRun: (String) -> Unit
+    onRun: (String) -> Unit,
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     var newName by remember { mutableStateOf("${currentName}_Copy") }
     SpssDialogShell(
@@ -161,7 +184,8 @@ fun CopyDatasetDialog(
         subtitle = "Data > Copy Dataset...",
         onDismiss = onDismiss,
         okEnabled = newName.isNotBlank(),
-        onOk = { onRun(newName.trim()) }
+        onOk = { onRun(newName.trim()) },
+        onPaste = { onPasteSyntax("DATASET COPY ${newName.trim()}.") }
     ) {
         Text("Create an independent copy of the active dataset in memory:", style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(8.dp))
@@ -175,7 +199,8 @@ fun MergeFilesDialog(
     otherSummaries: List<SavedDatasetSummary>,
     onLoadDataset: suspend (String) -> Dataset?,
     onDismiss: () -> Unit,
-    onRun: (Dataset, Boolean, String?) -> Unit
+    onRun: (Dataset, Boolean, String?) -> Unit,
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     var selectedOtherId by remember(otherSummaries) { mutableStateOf(otherSummaries.firstOrNull()?.id) }
     var addCasesMode by remember { mutableStateOf(true) }
@@ -202,6 +227,16 @@ fun MergeFilesDialog(
                     loadError = "Failed to load selected saved dataset from storage."
                 }
             }
+        },
+        onPaste = {
+            val otherName = otherSummaries.firstOrNull { it.id == selectedOtherId }?.fileName ?: "secondary_dataset"
+            val cmd = if (addCasesMode) {
+                "ADD FILES /FILE=* /FILE='$otherName'."
+            } else {
+                val byClause = if (keyVar != null) " /BY $keyVar" else ""
+                "MATCH FILES /FILE=* /FILE='$otherName'$byClause."
+            }
+            onPasteSyntax(cmd)
         }
     ) {
         if (otherSummaries.isEmpty()) {

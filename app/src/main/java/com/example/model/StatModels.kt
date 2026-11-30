@@ -57,6 +57,15 @@ sealed class MissingSpec {
     }
 }
 
+enum class VariableRole(val displayName: String) {
+    INPUT("Input"),
+    TARGET("Target"),
+    BOTH("Both"),
+    NONE("None"),
+    PARTITION("Partition"),
+    SPLIT("Split")
+}
+
 data class VariableDef(
     val name: String,
     val type: VariableType = VariableType.NUMERIC,
@@ -68,7 +77,9 @@ data class VariableDef(
     val align: CellAlignment = if (type == VariableType.STRING) CellAlignment.LEFT else CellAlignment.RIGHT,
     val measure: MeasurementLevel = if (type == VariableType.STRING) MeasurementLevel.NOMINAL else MeasurementLevel.SCALE,
     val dateFormat: String = "dd-MMM-yyyy",
-    val dollarFormat: String = "$#,##0"
+    val dollarFormat: String = "$#,##0",
+    val columns: Int = 8,
+    val role: VariableRole = VariableRole.INPUT
 ) {
     fun displayHeader(mode: OutputLabelDisplayMode = OutputLabelDisplayMode.BOTH): String = when (mode) {
         OutputLabelDisplayMode.NAMES -> name
@@ -1063,6 +1074,7 @@ enum class DialogProcedure(val title: String, val menuPath: String) {
     NONPARAM_2REL("2 Related Samples", "Analyze > Nonparametric Tests > 2 Related Samples..."),
     NONPARAM_KREL("K Related Samples", "Analyze > Nonparametric Tests > K Related Samples..."),
     MULTIPLE_RESPONSE("Multiple Response Frequencies", "Analyze > Multiple Response > Frequencies..."),
+    MULTIPLE_RESPONSE_CROSSTABS("Multiple Response Crosstabs", "Analyze > Multiple Response > Crosstabs..."),
     KAPLAN_MEIER("Kaplan-Meier Survival", "Analyze > Survival > Kaplan-Meier..."),
     LIFE_TABLES("Life Tables", "Analyze > Survival > Life Tables..."),
     COX_REGRESSION("Cox Regression", "Analyze > Survival > Cox Regression..."),

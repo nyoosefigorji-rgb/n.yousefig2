@@ -35,7 +35,7 @@ object EngineOptimizations {
         rawKeys.addAll(keys)
         val numKeys = DoubleArray(n)
         for (i in 0 until n) {
-            numKeys[i] = rawKeys[i].trim().toDoubleOrNull() ?: Double.MAX_VALUE
+            numKeys[i] = com.example.model.toLocalizedDoubleOrNull(rawKeys[i]) ?: Double.MAX_VALUE
         }
         val order = Array(n) { it }
         Arrays.sort(order) { a, b ->

@@ -31,11 +31,12 @@ data class SyntaxRunStepResult(
 object SyntaxEngine {
 
     val knownCommands = setOf(
-        "FREQUENCIES", "DESCRIPTIVES", "CROSSTABS", "EXAMINE", "PPLOT", "RELIABILITY",
-        "MEANS", "T-TEST", "ONEWAY", "CORRELATIONS", "PARTIAL", "REGRESSION", "FACTOR",
-        "UNIANOVA", "LOGISTIC", "DISCRIMINANT",
-        "QUICK", "TWOSTEP", "NPAR", "RMV", "KM", "GLM",
-        "SORT", "SPLIT", "SELECT", "FILTER", "USE", "WEIGHT", "RECODE", "COMPUTE", "IF", "EXECUTE",
+        "FREQUENCIES", "DESCRIPTIVES", "CROSSTABS", "EXAMINE", "PPLOT", "RELIABILITY", "RATIO",
+        "MEANS", "T-TEST", "ONEWAY", "CORRELATIONS", "PARTIAL", "REGRESSION", "FACTOR", "CURVEFIT",
+        "UNIANOVA", "LOGISTIC", "DISCRIMINANT", "PROXIMITIES", "CLUSTER", "QUICK", "TWOSTEP",
+        "NPAR", "RMV", "KM", "SURVIVAL", "COXREG", "GLM", "ACF", "ROC", "MULT", "ANOMALY",
+        "SORT", "SPLIT", "SELECT", "FILTER", "USE", "WEIGHT", "RECODE", "AUTORECODE", "COUNT", "RANK",
+        "COMPUTE", "IF", "AGGREGATE", "VARSTOCASES", "CASESTOVARS", "VALIDATE", "FLIP", "SET", "EXECUTE",
         "GGRAPH", "GRAPH", "TITLE", "COMMENT", "*"
     )
 
@@ -46,44 +47,54 @@ object SyntaxEngine {
         "TESTVAL", "GROUPS", "PAIRS", "WITH", "POSTHOC", "DEPENDENT", "METHOD", "RESIDUALS",
         "ROTATION", "CRITERIA", "MODEL", "STATUS", "EVENT", "CONTINUOUS", "CATEGORICAL",
         "SAVE", "SORT", "PLOT", "EMMEANS", "CONTRAST", "CLASSIFY", "PRIORS", "ORIGIN", "NOORIGIN",
-        "INTO"
+        "INTO", "WSFACTOR", "MEASURE", "BREAK", "FROM", "MAKE", "INDEX", "ID", "INTERVALS",
+        "MAXLAG", "DIFF", "TIES", "RANK", "PERCENT", "NORMAL", "RNG", "MTINDEX", "DESCENDING", "BLANK"
     )
 
     val knownKeywords = setOf(
         "FREQ", "PERCENT", "NORMAL", "MEAN", "MEDIAN", "MODE", "STDDEV", "VARIANCE",
-        "MINIMUM", "MAXIMUM", "SUM", "RANGE", "ANALYSIS", "AVALUE", "NOTABLE",
-        "EXPECTED", "ROW", "COLUMN", "TOTAL", "CHISQ", "ROUND", "A", "D", "ALL",
-        "ENTER", "STEPWISE", "FORWARD", "BACKWARD", "FSTEP", "BSTEP",
-        "VARIMAX", "QUARTIMAX", "ALPHA", "DURBIN", "TUKEY", "BONFERRONI",
+        "MINIMUM", "MAXIMUM", "SUM", "RANGE", "QUARTILES", "SEMEAN", "SKEWNESS", "KURTOSIS",
+        "ANALYSIS", "AVALUE", "DVALUE", "AFREQ", "DFREQ", "NOTABLE",
+        "EXPECTED", "ROW", "COLUMN", "TOTAL", "CHISQ", "GAMMA", "SOMERSD", "BTAU", "CTAU",
+        "CORR", "ETA", "PHI", "CC", "KAPPA", "RISK", "RESID", "SRESID", "ASRESID", "BPROP",
+        "ROUND", "A", "D", "ALL", "ENTER", "STEPWISE", "FORWARD", "BACKWARD", "FSTEP", "BSTEP",
+        "VARIMAX", "QUARTIMAX", "ALPHA", "DURBIN", "TUKEY", "BONFERRONI", "TAMHANE", "GAMES", "DUNCAN",
         "ZSCORES", "PROFILE", "LOO", "BOXM", "CUT", "PIN", "POUT", "CIN",
-        "LISTWISE", "PAIRWISE", "MEANSUB", "PRED", "PGROUP", "SCORES", "CLASS",
-        "EQUAL", "SIZE", "ETASQ", "OPOWER", "ANOVA", "LINEARITY",
-        "LOWEST", "HIGHEST", "THRU", "ELSE", "COPY", "SYSMIS"
+        "LISTWISE", "PAIRWISE", "MEANSUB", "PRED", "ZPRED", "RESID", "ZRESID", "COOK", "LEVER",
+        "PGROUP", "SCORES", "CLASS", "EQUAL", "SIZE", "ETASQ", "OPOWER", "ANOVA", "LINEARITY",
+        "LOWEST", "HIGHEST", "THRU", "ELSE", "COPY", "SYSMIS", "RANDOM", "MT"
     )
 
     val subcommandSuggestions: Map<String, List<String>> = mapOf(
-        "FREQUENCIES" to listOf("/VARIABLES=", "/BARCHART FREQ", "/BARCHART PERCENT", "/PIECHART", "/HISTOGRAM NORMAL", "/FORMAT=NOTABLE", "/ORDER=ANALYSIS", "/STATISTICS=MEAN MEDIAN STDDEV MIN MAX", "/NTILES=4"),
-        "CROSSTABS" to listOf("/TABLES=", "/FORMAT=AVALUE TABLES", "/CELLS=COUNT EXPECTED ROW COLUMN TOTAL", "/STATISTICS=CHISQ"),
-        "DESCRIPTIVES" to listOf("/VARIABLES=", "/SAVE", "/STATISTICS=MEAN STDDEV MIN MAX"),
-        "EXAMINE" to listOf("VARIABLES=", "/PLOT BOXPLOT NPPLOT", "/STATISTICS=DESCRIPTIVES"),
+        "FREQUENCIES" to listOf("/VARIABLES=", "/BARCHART FREQ", "/BARCHART PERCENT", "/PIECHART", "/HISTOGRAM NORMAL", "/FORMAT=NOTABLE", "/ORDER=AVALUE", "/STATISTICS=MEAN MEDIAN STDDEV QUARTILES", "/NTILES=4", "/PERCENTILES=10 90"),
+        "CROSSTABS" to listOf("/TABLES=", "/FORMAT=AVALUE TABLES", "/CELLS=COUNT EXPECTED ROW COLUMN TOTAL RESID ASRESID", "/STATISTICS=CHISQ PHI GAMMA BTAU CTAU CORR SOMERSD ETA KAPPA RISK"),
+        "DESCRIPTIVES" to listOf("/VARIABLES=", "/SAVE", "/STATISTICS=MEAN STDDEV MIN MAX SEMEAN SKEWNESS KURTOSIS"),
+        "EXAMINE" to listOf("VARIABLES=", "/PLOT BOXPLOT NPPLOT", "/STATISTICS=DESCRIPTIVES EXTREME MESTIMATORS"),
         "MEANS" to listOf("TABLES=", " BY ", "/CELLS=MEAN COUNT STDDEV MEDIAN", "/STATISTICS=ANOVA LINEARITY"),
         "T-TEST" to listOf("/TESTVAL=0", "GROUPS=", "PAIRS=", "/VARIABLES="),
-        "ONEWAY" to listOf(" BY ", "/STATISTICS=DESCRIPTIVES HOMOGENEITY", "/POSTHOC=TUKEY BONFERRONI"),
+        "ONEWAY" to listOf(" BY ", "/STATISTICS=DESCRIPTIVES HOMOGENEITY WELCH BROWNFORSYTHE", "/POSTHOC=TUKEY BONFERRONI TAMHANE GAMES DUNCAN"),
         "UNIANOVA" to listOf(" BY ", " WITH ", "/POSTHOC=TUKEY", "/PLOT=PROFILE", "/CRITERIA=ALPHA(.05)", "/PRINT=ETASQ OPOWER DESCRIPTIVE HOMOGENEITY"),
+        "GLM" to listOf(" BY ", "/WSFACTOR=time 3", "/PRINT=DESCRIPTIVE ETASQ OPOWER HOMOGENEITY"),
         "CORRELATIONS" to listOf("/VARIABLES=", "/PRINT=TWOTAIL SIG"),
-        "REGRESSION" to listOf("/STATISTICS=COEFF OUTS R ANOVA COLLIN CHANGE", "/DEPENDENT ", "/METHOD=ENTER ", "/METHOD=STEPWISE ", "/CRITERIA=PIN(.05) POUT(.10)"),
+        "REGRESSION" to listOf("/STATISTICS=COEFF OUTS R ANOVA COLLIN CHANGE", "/DEPENDENT ", "/METHOD=ENTER ", "/METHOD=STEPWISE ", "/SAVE PRED ZPRED RESID ZRESID COOK LEVER"),
         "LOGISTIC" to listOf("REGRESSION VARIABLES ", "/METHOD=ENTER ", "/METHOD=FSTEP ", "/CRITERIA=PIN(.05) POUT(.10) CUT(.5)", "/SAVE=PRED PGROUP"),
         "DISCRIMINANT" to listOf("/GROUPS=", "/VARIABLES=", "/STATISTICS=MEAN UNIVF BOXM", "/CLASSIFY=NONMISSING POOLED LOO", "/SAVE=CLASS SCORES"),
         "FACTOR" to listOf("/VARIABLES ", "/CRITERIA MINEIGEN(1)", "/ROTATION VARIMAX", "/PLOT EIGEN", "/SAVE REG(ALL)"),
         "RELIABILITY" to listOf("/VARIABLES=", "/MODEL=ALPHA", "/SUMMARY=TOTAL"),
-        "NPAR" to listOf("TESTS /CHISQUARE=", "TESTS /M-W=", "TESTS /K-W=", "TESTS /WILCOXON=", "TESTS /FRIEDMAN="),
-        "SORT" to listOf("CASES BY "),
+        "NPAR" to listOf("TESTS /CHISQUARE=", "TESTS /BINOMIAL=", "TESTS /RUNS(MEDIAN)=", "TESTS /K-S(NORMAL)=", "TESTS /M-W=", "TESTS /K-W=", "TESTS /WILCOXON=", "TESTS /SIGN=", "TESTS /MCNEMAR=", "TESTS /FRIEDMAN=", "TESTS /KENDALL=", "TESTS /COCHRAN="),
+        "SORT" to listOf("CASES BY ", "VARIABLES BY NAME (A)."),
         "SPLIT" to listOf("FILE OFF.", "FILE LAYERED BY ", "FILE SEPARATE BY "),
         "WEIGHT" to listOf("BY ", "OFF."),
         "RECODE" to listOf(" (1=1) (2=2) INTO "),
+        "AUTORECODE" to listOf("VARIABLES= /INTO "),
+        "COUNT" to listOf(" = (1)."),
+        "RANK" to listOf("VARIABLES= /RANK /PERCENT /NORMAL"),
         "SELECT" to listOf("IF (", "ALL."),
         "COMPUTE" to listOf(" = "),
-        "GRAPH" to listOf("/BAR(SIMPLE)=COUNT BY ", "/BAR(GROUPED)=COUNT BY ", "/HISTOGRAM(NORMAL)=", "/PIE=COUNT BY ")
+        "IF" to listOf(" ( ) = "),
+        "SET" to listOf("RNG=MT MTINDEX=20250101.", "RNG=RANDOM."),
+        "AGGREGATE" to listOf("/OUTFILE=* /BREAK= /mean_x=MEAN(x)"),
+        "GRAPH" to listOf("/BAR(SIMPLE)=COUNT BY ", "/BAR(GROUPED)=COUNT BY ", "/HISTOGRAM(NORMAL)=", "/PIE=COUNT BY ", "/BOXPLOT=", "/LINE=", "/AREA=")
     )
 
     fun parseCommandBlocks(syntax: String): List<SyntaxCommandBlock> {
@@ -152,6 +163,23 @@ object SyntaxEngine {
                     .mapNotNull { dataset.getVariable(it)?.name }
                 val showTable = !upper.contains("NOTABLE")
                 val statsSection = upper.substringAfter("/STATISTICS", "")
+                val customPctList = mutableListOf<Double>()
+                Regex("/NTILES\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toIntOrNull()?.let { nTile ->
+                    if (nTile in 2..20) {
+                        for (k in 1 until nTile) customPctList.add(k * 100.0 / nTile)
+                    }
+                }
+                Regex("/PERCENTILES\\s*=\\s*([^/]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.let { pStr ->
+                    pStr.split(Regex("[\\s,]+")).mapNotNull { com.example.model.toLocalizedDoubleOrNull(it) }.forEach {
+                        if (it in 0.1..99.9) customPctList.add(it)
+                    }
+                }
+                val sortOrd = when {
+                    upper.contains("DVALUE") -> FreqSortOrder.DESC_VALUE
+                    upper.contains("AFREQ") -> FreqSortOrder.ASC_COUNT
+                    upper.contains("DFREQ") -> FreqSortOrder.DESC_COUNT
+                    else -> FreqSortOrder.ASC_VALUE
+                }
                 val statsCfg = FrequenciesStatsConfig(
                     mean = statsSection.contains("MEAN") || statsSection.contains("ALL"),
                     median = statsSection.contains("MEDIAN") || statsSection.contains("ALL"),
@@ -161,7 +189,13 @@ object SyntaxEngine {
                     minimum = statsSection.contains("MIN") || statsSection.contains("ALL"),
                     maximum = statsSection.contains("MAX") || statsSection.contains("ALL"),
                     sum = statsSection.contains("SUM") || statsSection.contains("ALL"),
-                    range = statsSection.contains("RANGE") || statsSection.contains("ALL")
+                    range = statsSection.contains("RANGE") || statsSection.contains("ALL"),
+                    quartiles = statsSection.contains("QUARTILES") || statsSection.contains("ALL"),
+                    seMean = statsSection.contains("SEMEAN") || statsSection.contains("ALL"),
+                    skewness = statsSection.contains("SKEWNESS") || statsSection.contains("ALL"),
+                    kurtosis = statsSection.contains("KURTOSIS") || statsSection.contains("ALL"),
+                    customPercentiles = customPctList.distinct().sorted(),
+                    sortOrder = sortOrd
                 )
                 val chartCfg = when {
                     upper.contains("/HISTOGRAM") -> FrequenciesChartConfig(FrequenciesChartType.HISTOGRAM, false, upper.contains("NORMAL"))
@@ -217,14 +251,34 @@ object SyntaxEngine {
                 val rVar = parts.getOrNull(0)?.let { dataset.getVariable(it)?.name }
                 val cVar = parts.getOrNull(1)?.let { dataset.getVariable(it)?.name }
                 val lVar = parts.getOrNull(2)?.let { dataset.getVariable(it)?.name }
-                val cellsPart = upper.substringAfter("/CELLS", "COUNT")
+                val cellsPart = Regex("/CELLS\\s*=?\\s*([^/]+)", RegexOption.IGNORE_CASE).find(upper)?.groupValues?.get(1) ?: ""
+                val statsPart = Regex("/STATISTICS\\s*=?\\s*([^/]+)", RegexOption.IGNORE_CASE).find(upper)?.groupValues?.get(1) ?: ""
+                val hasStats = upper.contains("/STATISTICS")
+                val hasAllStats = statsPart.contains("ALL")
+                val alphaVal = com.example.model.toLocalizedDoubleOrNull(Regex("ALPHA\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1))
+                    ?: options.defaultAlpha
                 val cellsCfg = CrosstabsCellsConfig(
                     observedCount = cellsPart.contains("COUNT") || !upper.contains("/CELLS"),
                     expectedCount = cellsPart.contains("EXPECTED"),
                     rowPercent = cellsPart.contains("ROW"),
                     colPercent = cellsPart.contains("COLUMN"),
                     totalPercent = cellsPart.contains("TOTAL"),
-                    includeChiSquare = upper.contains("CHISQ") || !upper.contains("/STATISTICS")
+                    includeChiSquare = statsPart.contains("CHISQ") || hasAllStats || !hasStats,
+                    includePhiCramer = statsPart.contains("PHI") || hasAllStats,
+                    includeContingency = statsPart.contains("CC") || hasAllStats,
+                    includeKappa = statsPart.contains("KAPPA") || hasAllStats,
+                    includeRisk = statsPart.contains("RISK") || hasAllStats,
+                    includeGamma = statsPart.contains("GAMMA") || hasAllStats,
+                    includeSomersD = statsPart.contains("SOMERSD") || hasAllStats,
+                    includeKendallTauB = statsPart.contains("BTAU") || hasAllStats,
+                    includeKendallTauC = statsPart.contains("CTAU") || hasAllStats,
+                    includeSpearman = statsPart.contains("CORR") || hasAllStats,
+                    includeEta = statsPart.contains("ETA") || hasAllStats,
+                    residualsUnstd = Regex("\\bRESID\\b").containsMatchIn(cellsPart),
+                    residualsStd = cellsPart.contains("SRESID") && !cellsPart.contains("ASRESID") || Regex("\\bSRESID\\b").containsMatchIn(cellsPart),
+                    residualsAdjStd = cellsPart.contains("ASRESID"),
+                    compareColProps = cellsPart.contains("BPROP"),
+                    alpha = alphaVal
                 )
                 if (rVar != null && cVar != null) {
                     val out = StatisticsEngine.runCrosstabs(dataset, rVar, cVar, lVar, cellsCfg, options, block.text)
@@ -232,6 +286,24 @@ object SyntaxEngine {
                 } else {
                     SyntaxRunStepResult(dataset, OutputSection(title = "Syntax Warning", nodes = listOf(OutputNode.TextNode(title = "Crosstabs", body = "Could not resolve row/column variables in: $tablesPart"))), "Variable not found")
                 }
+            }
+
+            upper.startsWith("SORT VARIABLES") -> {
+                val byPart = raw.substringAfter("BY", "").trim()
+                val tokens = byPart.split(Regex("\\s+")).filter { it.isNotBlank() }
+                val critTok = tokens.firstOrNull().orEmpty().uppercase(Locale.US)
+                val criterion = when {
+                    critTok.startsWith("TYPE") -> VariableSortCriterion.TYPE
+                    critTok.startsWith("WIDTH") -> VariableSortCriterion.WIDTH
+                    critTok.startsWith("DEC") -> VariableSortCriterion.DECIMALS
+                    critTok.startsWith("LAB") -> VariableSortCriterion.LABEL
+                    critTok.startsWith("MEAS") -> VariableSortCriterion.MEASURE
+                    critTok.startsWith("ALIGN") -> VariableSortCriterion.ALIGN
+                    else -> VariableSortCriterion.NAME
+                }
+                val asc = !upper.contains("(D)")
+                val updated = DataManagementEngine.sortVariables(dataset, criterion, asc)
+                SyntaxRunStepResult(updated, OutputSection(title = "Sort Variables", nodes = listOf(OutputNode.LogNode(syntax = block.text))), "Sorted variables by ${criterion.label}")
             }
 
             upper.startsWith("SORT CASES") -> {
@@ -275,9 +347,22 @@ object SyntaxEngine {
             upper.startsWith("FILTER OFF") || upper.startsWith("USE ALL") -> {
                 val updated = dataset.copy(
                     selectCasesConfig = SelectCasesConfig(SelectCasesMode.ALL_CASES),
-                    activeFilterFlags = List(dataset.cases.size) { true }
+                    activeFilterFlags = com.example.model.CompactFilterFlags.allTrue(dataset.cases.size)
                 )
                 SyntaxRunStepResult(updated, OutputSection(title = "Filter", nodes = listOf(OutputNode.LogNode(syntax = block.text))), "All cases selected")
+            }
+
+            upper.startsWith("FILTER BY") -> {
+                val fVar = raw.substringAfter("BY", "").trim().split(Regex("\\s+")).firstOrNull()?.let { dataset.getVariable(it)?.name }
+                if (fVar != null) {
+                    val (updated, _) = StatisticsEngine.applySelectCases(
+                        dataset,
+                        SelectCasesConfig(mode = SelectCasesMode.FILTER_VARIABLE, filterVarName = fVar)
+                    )
+                    SyntaxRunStepResult(updated, OutputSection(title = "Filter", nodes = listOf(OutputNode.LogNode(syntax = block.text))), "Filtered by $fVar")
+                } else {
+                    SyntaxRunStepResult(dataset, null, "Filter variable not found")
+                }
             }
 
             upper.startsWith("SELECT IF") -> {
@@ -289,14 +374,277 @@ object SyntaxEngine {
                 SyntaxRunStepResult(updated, OutputSection(title = "Select Cases", nodes = listOf(OutputNode.LogNode(syntax = block.text))), "Applied SELECT IF")
             }
 
+            upper.startsWith("SAMPLE") -> {
+                val spec = raw.substringAfter("SAMPLE", "").trim()
+                val frac = com.example.model.toLocalizedDoubleOrNull(spec.substringBefore(" "))
+                val updated = if (frac != null && !spec.contains("FROM", ignoreCase = true)) {
+                    val pct = (frac * 100.0).toInt().coerceIn(1, 99)
+                    StatisticsEngine.applySelectCases(dataset, SelectCasesConfig(mode = SelectCasesMode.RANDOM_SAMPLE, randomIsExact = false, randomApproxPercent = pct)).first
+                } else {
+                    val m = Regex("(\\d+)\\s+FROM\\s+(\\d+)", RegexOption.IGNORE_CASE).find(spec)
+                    val cnt = m?.groupValues?.get(1)?.toIntOrNull() ?: 50
+                    val frm = m?.groupValues?.get(2)?.toIntOrNull() ?: dataset.cases.size.coerceAtLeast(1)
+                    StatisticsEngine.applySelectCases(dataset, SelectCasesConfig(mode = SelectCasesMode.RANDOM_SAMPLE, randomIsExact = true, randomExactCount = cnt, randomFromFirst = frm)).first
+                }
+                SyntaxRunStepResult(updated, OutputSection(title = "Sample", nodes = listOf(OutputNode.LogNode(syntax = block.text))), "Applied SAMPLE")
+            }
+
             upper.startsWith("COMPUTE") -> {
                 val assign = raw.substringAfter("COMPUTE", "").trim()
                 val target = assign.substringBefore("=").trim()
                 val expr = assign.substringAfter("=", "").trim()
                 val updated = if (target.isNotBlank() && expr.isNotBlank()) {
-                    StatisticsEngine.computeVariable(dataset, target, target, VariableType.NUMERIC, expr)
+                    val existingType = dataset.getVariable(target)?.type
+                    val inferredType = existingType ?: run {
+                        val compiled = ExpressionEvaluator.compile(expr, dataset)
+                        val sampleRow = dataset.cases.firstOrNull() ?: emptyMap()
+                        if (compiled.evaluate(sampleRow, 0) is ExprValue.Str) VariableType.STRING else VariableType.NUMERIC
+                    }
+                    StatisticsEngine.computeVariable(dataset, target, target, inferredType, expr)
                 } else dataset
                 SyntaxRunStepResult(updated, OutputSection(title = "Compute", nodes = listOf(OutputNode.LogNode(syntax = block.text))), "Computed $target")
+            }
+
+            upper.startsWith("IF") && Regex("^IF\\s*\\(", RegexOption.IGNORE_CASE).containsMatchIn(raw) -> {
+                val afterIf = raw.substringAfter("(", "")
+                var depth = 1
+                var closeIdx = -1
+                for (i in afterIf.indices) {
+                    when (afterIf[i]) {
+                        '(' -> depth++
+                        ')' -> {
+                            depth--
+                            if (depth == 0) { closeIdx = i; break }
+                        }
+                    }
+                }
+                if (closeIdx > 0) {
+                    val cond = afterIf.substring(0, closeIdx).trim()
+                    val assign = afterIf.substring(closeIdx + 1).trim()
+                    val target = assign.substringBefore("=").trim()
+                    val expr = assign.substringAfter("=", "").trim()
+                    if (target.isNotBlank() && expr.isNotBlank()) {
+                        val existingType = dataset.getVariable(target)?.type ?: VariableType.NUMERIC
+                        val updated = StatisticsEngine.computeVariable(dataset, target, target, existingType, expr, ifCondition = cond)
+                        SyntaxRunStepResult(updated, OutputSection(title = "Conditional Compute", nodes = listOf(OutputNode.LogNode(syntax = block.text))), "Applied IF ($cond) $target")
+                    } else {
+                        SyntaxRunStepResult(dataset, null, "Invalid IF assignment syntax")
+                    }
+                } else {
+                    SyntaxRunStepResult(dataset, null, "Unmatched parentheses in IF command")
+                }
+            }
+
+            upper.startsWith("COUNT") -> {
+                val body = raw.substringAfter("COUNT", "").trim()
+                val eqIdx = body.indexOf('=')
+                if (eqIdx > 0) {
+                    val target = body.substring(0, eqIdx).trim()
+                    val rhs = body.substring(eqIdx + 1).trim()
+                    val firstParen = rhs.indexOf('(')
+                    val srcPart = if (firstParen > 0) rhs.substring(0, firstParen).trim() else rhs
+                    val specPart = if (firstParen >= 0) rhs.substring(firstParen + 1).substringBeforeLast(')').trim() else "1"
+                    val srcVars = srcPart.split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                    if (target.isNotBlank() && srcVars.isNotEmpty()) {
+                        val res = ExtendedDataTransformEngine.runCountValuesWithinCases(
+                            dataset = dataset,
+                            targetVarName = target,
+                            targetLabel = target,
+                            sourceVars = srcVars,
+                            valuesSpec = specPart,
+                            options = options,
+                            syntaxUsed = block.text
+                        )
+                        SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Ran COUNT $target")
+                    } else {
+                        SyntaxRunStepResult(dataset, null, "Invalid COUNT source variables")
+                    }
+                } else {
+                    SyntaxRunStepResult(dataset, null, "Invalid COUNT syntax")
+                }
+            }
+
+            upper.startsWith("AUTORECODE") -> {
+                val srcVars = extractVarsAfter(raw, "VARIABLES").mapNotNull { dataset.getVariable(it)?.name }
+                val intoVars = Regex("/INTO\\s*=??\\s*([^/]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+                    ?.trim()?.split(Regex("[\\s,]+"))?.filter { it.isNotBlank() }.orEmpty()
+                val asc = !upper.contains("DESCENDING")
+                val blankMissing = upper.contains("BLANK=MISSING")
+                if (srcVars.isNotEmpty()) {
+                    val res = ExtendedDataTransformEngine.runAutomaticRecode(
+                        dataset = dataset,
+                        sourceVarNames = srcVars,
+                        targetVarNames = intoVars,
+                        ascendingOrder = asc,
+                        treatBlankStringAsMissing = blankMissing,
+                        options = options,
+                        syntaxUsed = block.text
+                    )
+                    SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Ran AUTORECODE")
+                } else {
+                    SyntaxRunStepResult(dataset, null, "Invalid AUTORECODE syntax")
+                }
+            }
+
+            upper.startsWith("RANK") -> {
+                val varPart = Regex("VARIABLES\\s*=\\s*([^/]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1).orEmpty()
+                val bySplit = varPart.split(Regex("\\s+BY\\s+", RegexOption.IGNORE_CASE))
+                val vars = bySplit.getOrNull(0).orEmpty().trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                val byVar = bySplit.getOrNull(1)?.trim()?.split(Regex("\\s+"))?.firstOrNull()?.let { dataset.getVariable(it)?.name }
+                val asc = !upper.contains("(D)")
+                val tieMode = when {
+                    upper.contains("TIES=LOW") -> RankTieMode.LOW
+                    upper.contains("TIES=HIGH") -> RankTieMode.HIGH
+                    upper.contains("TIES=CONDENSE") -> RankTieMode.SEQUENTIAL
+                    else -> RankTieMode.MEAN
+                }
+                val types = buildSet {
+                    if (upper.contains("/RANK") || (!upper.contains("/PERCENT") && !upper.contains("/NORMAL"))) add(RankFunctionType.RANK)
+                    if (upper.contains("/PERCENT")) add(RankFunctionType.FRACTIONAL_PERCENT)
+                    if (upper.contains("/NORMAL")) add(RankFunctionType.NORMAL_BLOM)
+                }
+                val customTargets = buildMap<RankFunctionType, String> {
+                    Regex("/RANK\\s+INTO\\s+(\\S+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.let {
+                        put(RankFunctionType.RANK, it)
+                    }
+                    Regex("/PERCENT\\s+INTO\\s+(\\S+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.let {
+                        put(RankFunctionType.FRACTIONAL_PERCENT, it)
+                    }
+                    Regex("/NORMAL\\s+INTO\\s+(\\S+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.let {
+                        put(RankFunctionType.NORMAL_BLOM, it)
+                    }
+                }
+                if (vars.isNotEmpty()) {
+                    val res = ExtendedDataTransformEngine.runRankCases(
+                        dataset = dataset,
+                        varNames = vars,
+                        byVarName = byVar,
+                        ascendingRank1Smallest = asc,
+                        tieMode = tieMode,
+                        rankTypes = types,
+                        options = options,
+                        syntaxUsed = block.text,
+                        customTargetNames = customTargets
+                    )
+                    SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Ran RANK")
+                } else {
+                    SyntaxRunStepResult(dataset, null, "Invalid RANK syntax")
+                }
+            }
+
+            upper.startsWith("SET") && (upper.contains("RNG=") || upper.contains("MTINDEX")) -> {
+                val idxStr = Regex("MTINDEX\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+                if (upper.contains("RNG=RANDOM")) {
+                    SpssRandomState.useFixedSeed = false
+                } else if (idxStr != null) {
+                    SpssRandomState.useFixedSeed = true
+                    SpssRandomState.seed = idxStr.toLongOrNull() ?: 2000000L
+                }
+                SyntaxRunStepResult(dataset, OutputSection(title = "Random Number State", nodes = listOf(OutputNode.LogNode(syntax = block.text))), "Updated RNG state")
+            }
+
+            upper.startsWith("RMV") -> {
+                val method = when {
+                    upper.contains("MEAN(") && !upper.contains("SMEAN(") -> MissingReplaceMethod.NEARBY_MEAN
+                    upper.contains("MEDIAN(") -> MissingReplaceMethod.NEARBY_MEDIAN
+                    upper.contains("LINT(") -> MissingReplaceMethod.LINEAR_INTERP
+                    upper.contains("TREND(") -> MissingReplaceMethod.LINEAR_TREND
+                    else -> MissingReplaceMethod.SERIES_MEAN
+                }
+                val insideParens = Regex("\\(([^)]+)\\)").findAll(raw).map { it.groupValues[1] }.toList()
+                val srcVars = insideParens.flatMap { it.split(Regex("[\\s,]+")) }
+                    .mapNotNull { tok -> tok.takeIf { it.toIntOrNull() == null }?.let { dataset.getVariable(it)?.name } }
+                    .distinct()
+                val span = insideParens.flatMap { it.split(Regex("[\\s,]+")) }
+                    .mapNotNull { com.example.model.toLocalizedIntOrNull(it) }.firstOrNull() ?: 2
+                if (srcVars.isNotEmpty()) {
+                    val res = DataManagementEngine.replaceMissingValues(
+                        dataset = dataset,
+                        varNames = srcVars,
+                        method = method,
+                        span = span,
+                        createNewVariables = true,
+                        options = options,
+                        syntaxUsed = block.text
+                    )
+                    SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Ran RMV")
+                } else {
+                    SyntaxRunStepResult(dataset, null, "Invalid RMV syntax")
+                }
+            }
+
+            upper.startsWith("AGGREGATE") -> {
+                val breakVars = Regex("/BREAK\\s*=\\s*([^/]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+                    ?.trim()?.split(Regex("[\\s,]+"))?.mapNotNull { dataset.getVariable(it)?.name }.orEmpty()
+                val fnMatches = Regex("(\\w+)\\s*\\(\\s*([^)]+)\\)", RegexOption.IGNORE_CASE).findAll(raw).toList()
+                val funcs = buildSet {
+                    fnMatches.forEach { m ->
+                        when (m.groupValues[1].uppercase(Locale.US)) {
+                            "MEAN" -> add(AggregateFunc.MEAN)
+                            "MEDIAN" -> add(AggregateFunc.MEDIAN)
+                            "SUM" -> add(AggregateFunc.SUM)
+                            "SD" -> add(AggregateFunc.SD)
+                            "MIN" -> add(AggregateFunc.MIN)
+                            "MAX" -> add(AggregateFunc.MAX)
+                            "N" -> add(AggregateFunc.N)
+                        }
+                    }
+                }.ifEmpty { setOf(AggregateFunc.MEAN, AggregateFunc.N) }
+                val sumVars = fnMatches.flatMap { it.groupValues[2].split(Regex("[\\s,]+")) }
+                    .mapNotNull { dataset.getVariable(it)?.name }.distinct()
+                if (sumVars.isNotEmpty()) {
+                    val res = ExtendedDataTransformEngine.runAggregate(
+                        dataset = dataset,
+                        breakVars = breakVars,
+                        summaryVars = sumVars,
+                        functions = funcs,
+                        replaceActiveDataset = upper.contains("OUTFILE=*"),
+                        options = options,
+                        syntaxUsed = block.text
+                    )
+                    SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Ran AGGREGATE")
+                } else {
+                    SyntaxRunStepResult(dataset, null, "Invalid AGGREGATE syntax")
+                }
+            }
+
+            upper.startsWith("VARSTOCASES") || upper.startsWith("CASESTOVARS") -> {
+                val isWideToLong = upper.startsWith("VARSTOCASES")
+                val idVar = Regex("/ID\\s*=\\s*(\\S+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+                    ?.let { dataset.getVariable(it)?.name } ?: dataset.variables.firstOrNull()?.name.orEmpty()
+                val wideVars = Regex("/MAKE\\s+\\S+\\s+FROM\\s+([^/]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+                    ?.trim()?.split(Regex("[\\s,]+"))?.mapNotNull { dataset.getVariable(it)?.name }.orEmpty()
+                val idxVar = Regex("/INDEX\\s*=\\s*(\\S+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1) ?: "TimeIndex"
+                val valVar = Regex("/MAKE\\s+(\\S+)\\s+FROM", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1) ?: "MeasureValue"
+                val res = ExtendedDataTransformEngine.runRestructure(
+                    dataset = dataset,
+                    mode = if (isWideToLong) RestructureMode.WIDE_TO_LONG else RestructureMode.LONG_TO_WIDE,
+                    idVarName = idVar,
+                    wideVars = wideVars,
+                    longIndexVarName = idxVar,
+                    longValueVarName = valVar,
+                    options = options,
+                    syntaxUsed = block.text
+                )
+                SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Ran ${block.commandName}")
+            }
+
+            upper.startsWith("VALIDATE DATA") -> {
+                val vars = extractVarsAfter(raw, "VARIABLES").mapNotNull { dataset.getVariable(it)?.name }.ifEmpty { dataset.variables.map { it.name } }
+                val idVar = Regex("/ID\\s*=\\s*(\\S+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.let { dataset.getVariable(it)?.name }
+                val out = ExtendedDataTransformEngine.runValidateData(dataset, vars, idVar, 3.5, options, block.text)
+                SyntaxRunStepResult(dataset, out, "Ran VALIDATE DATA")
+            }
+
+            upper.startsWith("FLIP") -> {
+                val vars = extractVarsAfter(raw, "VARIABLES")
+                    .ifEmpty { raw.substringAfter("FLIP", "").substringBefore("/").trim().split(Regex("[\\s,]+")) }
+                    .mapNotNull { dataset.getVariable(it)?.name }
+                    .ifEmpty { dataset.variables.map { it.name } }
+                val newNamesVar = Regex("/NEWNAMES\\s*=\\s*(\\S+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+                    ?.let { dataset.getVariable(it)?.name }
+                val updated = DataManagementEngine.transposeDataset(dataset, vars, newNamesVar)
+                SyntaxRunStepResult(updated, OutputSection(title = "Transpose", nodes = listOf(OutputNode.LogNode(syntax = block.text))), "Transposed dataset")
             }
 
             upper.startsWith("WEIGHT") -> {
@@ -390,9 +738,15 @@ object SyntaxEngine {
 
             upper.startsWith("GRAPH") || upper.startsWith("GGRAPH") -> {
                 val byVars = raw.substringAfter("BY", "").trim().split(Regex("\\s+")).filter { it.isNotBlank() && !it.startsWith("/") }
-                val xVar = byVars.getOrNull(0)?.let { dataset.getVariable(it)?.name } ?: dataset.variables.firstOrNull()?.name
+                val fallbackVars = raw.substringAfter("=", "").substringBefore("/").trim().split(Regex("[\\s,]+")).filter { it.isNotBlank() }
+                val xVar = byVars.getOrNull(0)?.let { dataset.getVariable(it)?.name }
+                    ?: fallbackVars.getOrNull(0)?.let { dataset.getVariable(it)?.name }
+                    ?: dataset.variables.firstOrNull()?.name
                 val cVar = byVars.getOrNull(1)?.let { dataset.getVariable(it)?.name }
                 val cType = when {
+                    upper.contains("BOXPLOT") -> ChartType.BOXPLOT
+                    upper.contains("AREA") -> ChartType.AREA
+                    upper.contains("STACKED") -> ChartType.STACKED_BAR
                     upper.contains("HISTOGRAM") -> ChartType.HISTOGRAM
                     upper.contains("PIE") -> ChartType.PIE
                     upper.contains("LINE") -> ChartType.LINE
@@ -400,6 +754,7 @@ object SyntaxEngine {
                     cVar != null -> ChartType.CLUSTERED_BAR
                     else -> ChartType.SIMPLE_BAR
                 }
+                val errType = if (upper.contains("ERRORBAR")) ErrorBarType.CI_95 else ErrorBarType.NONE
                 val spec = StatisticsEngine.buildChart(
                     dataset = dataset,
                     chartType = cType,
@@ -407,7 +762,7 @@ object SyntaxEngine {
                     yVarName = null,
                     clusterVarName = cVar,
                     statistic = ChartStatistic.COUNT,
-                    errorBarType = ErrorBarType.NONE,
+                    errorBarType = errType,
                     title = "",
                     subtitle = "",
                     footnote = "",
@@ -562,6 +917,9 @@ object SyntaxEngine {
                     if (upper.contains("BONFERRONI")) add(PostHocMethod.BONFERRONI)
                     if (upper.contains("LSD")) add(PostHocMethod.LSD)
                     if (upper.contains("SCHEFFE")) add(PostHocMethod.SCHEFFE)
+                    if (upper.contains("DUNCAN")) add(PostHocMethod.DUNCAN)
+                    if (upper.contains("GAMES")) add(PostHocMethod.GAMES_HOWELL)
+                    if (upper.contains("TAMHANE") || Regex("\\bT2\\b").containsMatchIn(upper)) add(PostHocMethod.TAMHANE_T2)
                 }
                 if (deps.isNotEmpty() && fac != null) {
                     SyntaxRunStepResult(
@@ -599,6 +957,9 @@ object SyntaxEngine {
                     if (upper.contains("BONFERRONI")) add(PostHocMethod.BONFERRONI)
                     if (upper.contains("LSD")) add(PostHocMethod.LSD)
                     if (upper.contains("SCHEFFE")) add(PostHocMethod.SCHEFFE)
+                    if (upper.contains("DUNCAN")) add(PostHocMethod.DUNCAN)
+                    if (upper.contains("GAMES")) add(PostHocMethod.GAMES_HOWELL)
+                    if (upper.contains("TAMHANE") || Regex("\\bT2\\b").containsMatchIn(upper)) add(PostHocMethod.TAMHANE_T2)
                 }
                 if (dv != null && (factors.isNotEmpty() || covs.isNotEmpty())) {
                     val out = PsychStatsAdvancedEngine.runGlmUnivariate(
@@ -621,6 +982,74 @@ object SyntaxEngine {
                     SyntaxRunStepResult(dataset, out, "Ran UNIANOVA")
                 } else {
                     SyntaxRunStepResult(dataset, null, "Invalid UNIANOVA syntax")
+                }
+            }
+
+            upper.startsWith("GLM") -> {
+                val headerPart = raw.substringAfter("GLM").substringBefore("/").trim()
+                val bySplit = headerPart.split(Regex("\\s+BY\\s+", RegexOption.IGNORE_CASE))
+                val withSplit = bySplit.getOrNull(0).orEmpty().split(Regex("\\s+WITH\\s+", RegexOption.IGNORE_CASE))
+                val dvs = withSplit.getOrNull(0).orEmpty().trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                val covs = withSplit.getOrNull(1).orEmpty().trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                val factors = bySplit.getOrNull(1).orEmpty().substringBefore("WITH", bySplit.getOrNull(1).orEmpty())
+                    .trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                val alphaVal = com.example.model.toLocalizedDoubleOrNull(Regex("ALPHA\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1))
+                    ?: options.defaultAlpha
+                val wsMatch = Regex("/WSFACTOR\\s*=\\s*(\\S+)", RegexOption.IGNORE_CASE).find(raw)
+                when {
+                    wsMatch != null && dvs.size >= 2 -> {
+                        val wsName = wsMatch.groupValues[1]
+                        val out = ClusterAndGlmEngine.runRepeatedMeasuresAnova(
+                            dataset = dataset,
+                            withinFactorName = wsName,
+                            withinVars = dvs,
+                            betweenFactorName = factors.firstOrNull(),
+                            alpha = alphaVal,
+                            includeDescriptives = true,
+                            includeEffectSize = true,
+                            includeObservedPower = true,
+                            includePairwiseBonferroni = upper.contains("BONFERRONI") || upper.contains("EMMEANS"),
+                            options = options,
+                            syntaxUsed = block.text
+                        )
+                        SyntaxRunStepResult(dataset, out, "Ran GLM Repeated Measures")
+                    }
+                    dvs.size >= 2 && factors.isNotEmpty() -> {
+                        val out = ClusterAndGlmEngine.runGlmMultivariate(
+                            dataset = dataset,
+                            depVars = dvs,
+                            factorVarName = factors.first(),
+                            alpha = alphaVal,
+                            includeDescriptives = true,
+                            includeEffectSize = true,
+                            includeObservedPower = true,
+                            includeHomogeneity = true,
+                            options = options,
+                            syntaxUsed = block.text
+                        )
+                        SyntaxRunStepResult(dataset, out, "Ran GLM Multivariate")
+                    }
+                    dvs.size == 1 && (factors.isNotEmpty() || covs.isNotEmpty()) -> {
+                        val out = PsychStatsAdvancedEngine.runGlmUnivariate(
+                            dataset = dataset,
+                            depVarName = dvs.first(),
+                            fixedFactorNames = factors,
+                            covariateNames = covs,
+                            alpha = alphaVal,
+                            includeDescriptives = true,
+                            includeHomogeneity = true,
+                            includeEffectSize = true,
+                            includeObservedPower = true,
+                            includeParameterEstimates = true,
+                            includeEmMeans = upper.contains("EMMEANS") || factors.isNotEmpty(),
+                            postHocMethods = emptySet(),
+                            includeProfilePlot = upper.contains("PROFILE") || factors.isNotEmpty(),
+                            options = options,
+                            syntaxUsed = block.text
+                        )
+                        SyntaxRunStepResult(dataset, out, "Ran GLM Univariate")
+                    }
+                    else -> SyntaxRunStepResult(dataset, null, "Invalid GLM syntax")
                 }
             }
 
@@ -688,32 +1117,39 @@ object SyntaxEngine {
                     upper.contains("LISTWISE") -> "LISTWISE"
                     else -> null
                 }
+                val savePart = Regex("/SAVE\\s*=?\\s*([^/]+)", RegexOption.IGNORE_CASE).find(upper)?.groupValues?.get(1) ?: ""
+                val saveCfg = LinearRegressionSaveConfig(
+                    saveUnstdPred = Regex("\\bPRED\\b").containsMatchIn(savePart),
+                    saveStdPred = savePart.contains("ZPRED"),
+                    saveUnstdResid = Regex("\\bRESID\\b").containsMatchIn(savePart),
+                    saveStdResid = savePart.contains("ZRESID"),
+                    saveCooks = savePart.contains("COOK"),
+                    saveLeverage = savePart.contains("LEVER")
+                )
                 if (dep != null && blocks.isNotEmpty()) {
-                    SyntaxRunStepResult(
-                        dataset,
-                        MultivariateAndRegressionEngine.runLinearRegression(
-                            dataset = dataset,
-                            depVarName = dep,
-                            blocks = blocks,
-                            method = meth,
-                            includeCollinearity = true,
-                            includeDurbinWatson = true,
-                            includeR2Change = true,
-                            includeConfidenceIntervals = true,
-                            entryAlpha = pin,
-                            removalAlpha = pout,
-                            confidenceLevel = cin,
-                            includeConstant = !upper.contains("NOORIGIN") && !upper.contains("/ORIGIN"),
-                            includeDescriptives = upper.contains("DESCRIPTIVES"),
-                            includePartPartial = upper.contains("ZPP"),
-                            includeResidualPlots = upper.contains("HIST") || upper.contains("SCATTERPLOT"),
-                            includeCasewiseOutliers = upper.contains("CASEWISE"),
-                            missingMode = missingMode,
-                            options = options,
-                            syntaxUsed = block.text
-                        ),
-                        "Ran REGRESSION"
+                    val res = MultivariateAndRegressionEngine.runLinearRegressionWithSave(
+                        dataset = dataset,
+                        depVarName = dep,
+                        blocks = blocks,
+                        method = meth,
+                        includeCollinearity = true,
+                        includeDurbinWatson = true,
+                        includeR2Change = true,
+                        includeConfidenceIntervals = true,
+                        entryAlpha = pin,
+                        removalAlpha = pout,
+                        confidenceLevel = cin,
+                        includeConstant = !upper.contains("NOORIGIN") && !upper.contains("/ORIGIN"),
+                        includeDescriptives = upper.contains("DESCRIPTIVES"),
+                        includePartPartial = upper.contains("ZPP"),
+                        includeResidualPlots = upper.contains("HIST") || upper.contains("SCATTERPLOT"),
+                        includeCasewiseOutliers = upper.contains("CASEWISE"),
+                        missingMode = missingMode,
+                        saveConfig = saveCfg,
+                        options = options,
+                        syntaxUsed = block.text
                     )
+                    SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Ran REGRESSION")
                 } else SyntaxRunStepResult(dataset, null, "Invalid REGRESSION syntax")
             }
 
@@ -849,6 +1285,25 @@ object SyntaxEngine {
                         val vars = extractVarsAfter(raw, "CHISQUARE").mapNotNull { dataset.getVariable(it)?.name }
                         if (vars.isNotEmpty()) NonparametricAndSurvivalEngine.runChiSquareGoodnessOfFit(dataset, vars, emptyMap(), options = options, syntaxUsed = block.text) else null
                     }
+                    upper.contains("/BINOMIAL") -> {
+                        val prop = com.example.model.toLocalizedDoubleOrNull(Regex("/BINOMIAL\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)) ?: 0.5
+                        val eqPart = raw.substringAfter("/BINOMIAL", "").substringAfter("=", "").substringBefore("/").trim()
+                        val cutM = Regex("\\(([^)]+)\\)").find(eqPart)?.groupValues?.get(1)
+                        val cut = com.example.model.toLocalizedDoubleOrNull(cutM)
+                        val vars = eqPart.substringBefore("(").trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                        if (vars.isNotEmpty()) NonparametricAndSurvivalEngine.runBinomialTest(dataset, vars, cut, prop, options = options, syntaxUsed = block.text) else null
+                    }
+                    upper.contains("/RUNS") -> {
+                        val cutMode = when {
+                            upper.contains("MEAN") -> "Mean"
+                            upper.contains("MODE") -> "Mode"
+                            upper.contains("MEDIAN") -> "Median"
+                            else -> "Custom"
+                        }
+                        val cutVal = if (cutMode == "Custom") com.example.model.toLocalizedDoubleOrNull(Regex("/RUNS\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)) else null
+                        val vars = raw.substringAfter("/RUNS", "").substringAfter("=", "").substringBefore("/").trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                        if (vars.isNotEmpty()) NonparametricAndSurvivalEngine.runRunsTest(dataset, vars, cutMode, cutVal, options = options, syntaxUsed = block.text) else null
+                    }
                     upper.contains("/K-S") -> {
                         val vars = raw.substringAfter("=", "").substringBefore("/").trim().split(Regex("\\s+")).mapNotNull { dataset.getVariable(it)?.name }
                         val dist = when { upper.contains("UNIFORM") -> "Uniform"; upper.contains("EXPONENTIAL") -> "Exponential"; else -> "Normal" }
@@ -864,18 +1319,55 @@ object SyntaxEngine {
                             NonparametricAndSurvivalEngine.runTwoIndependentSamples(dataset, vars, gv, gm.groupValues[2], gm.groupValues[3], true, false, false, options = options, syntaxUsed = block.text)
                         } else null
                     }
-                    upper.contains("/K-W") -> {
-                        val part = raw.substringAfter("/K-W").removePrefix("=").substringBefore("/").trim()
+                    upper.contains("/K-W") || upper.contains("/MEDIAN") -> {
+                        val kwKey = if (upper.contains("/K-W")) "/K-W" else "/MEDIAN"
+                        val part = raw.substringAfter(kwKey).removePrefix("=").substringBefore("/").trim()
                         val byP = part.split(Regex("\\s+BY\\s+", RegexOption.IGNORE_CASE))
                         val vars = byP.getOrNull(0)?.split(Regex("\\s+"))?.mapNotNull { dataset.getVariable(it)?.name }.orEmpty()
                         val gv = byP.getOrNull(1)?.substringBefore("(")?.trim()?.let { dataset.getVariable(it)?.name }
                         if (vars.isNotEmpty() && gv != null) {
-                            NonparametricAndSurvivalEngine.runKIndependentSamples(dataset, vars, gv, null, null, true, false, options = options, syntaxUsed = block.text)
+                            NonparametricAndSurvivalEngine.runKIndependentSamples(dataset, vars, gv, null, null, upper.contains("/K-W"), upper.contains("/MEDIAN"), options = options, syntaxUsed = block.text)
                         } else null
                     }
-                    upper.contains("/FRIEDMAN") -> {
-                        val vars = extractVarsAfter(raw, "FRIEDMAN").mapNotNull { dataset.getVariable(it)?.name }
-                        if (vars.size >= 2) NonparametricAndSurvivalEngine.runKRelatedSamples(dataset, vars, true, true, false, options = options, syntaxUsed = block.text) else null
+                    upper.contains("/WILCOXON") || upper.contains("/SIGN") || upper.contains("/MCNEMAR") -> {
+                        val key = when {
+                            upper.contains("/WILCOXON") -> "/WILCOXON"
+                            upper.contains("/SIGN") -> "/SIGN"
+                            else -> "/MCNEMAR"
+                        }
+                        val part = raw.substringAfter(key).removePrefix("=").substringBefore("/").trim()
+                        val sides = part.split(Regex("\\s+WITH\\s+", RegexOption.IGNORE_CASE))
+                        val left = sides.getOrNull(0)?.trim()?.split(Regex("[\\s,]+"))?.mapNotNull { dataset.getVariable(it)?.name }.orEmpty()
+                        val right = sides.getOrNull(1)?.trim()?.split(Regex("[\\s,]+"))?.mapNotNull { dataset.getVariable(it)?.name }.orEmpty()
+                        val pairs = left.zip(right)
+                        if (pairs.isNotEmpty()) {
+                            NonparametricAndSurvivalEngine.runTwoRelatedSamples(
+                                dataset, pairs,
+                                includeWilcoxon = upper.contains("/WILCOXON"),
+                                includeSign = upper.contains("/SIGN"),
+                                includeMcNemar = upper.contains("/MCNEMAR"),
+                                options = options,
+                                syntaxUsed = block.text
+                            )
+                        } else null
+                    }
+                    upper.contains("/FRIEDMAN") || upper.contains("/KENDALL") || upper.contains("/COCHRAN") -> {
+                        val key = when {
+                            upper.contains("/FRIEDMAN") -> "FRIEDMAN"
+                            upper.contains("/KENDALL") -> "KENDALL"
+                            else -> "COCHRAN"
+                        }
+                        val vars = extractVarsAfter(raw, key).mapNotNull { dataset.getVariable(it)?.name }
+                        if (vars.size >= 2) {
+                            NonparametricAndSurvivalEngine.runKRelatedSamples(
+                                dataset, vars,
+                                includeFriedman = upper.contains("/FRIEDMAN"),
+                                includeKendallW = upper.contains("/KENDALL") || upper.contains("/FRIEDMAN"),
+                                includeCochranQ = upper.contains("/COCHRAN"),
+                                options = options,
+                                syntaxUsed = block.text
+                            )
+                        } else null
                     }
                     else -> null
                 }
@@ -893,6 +1385,143 @@ object SyntaxEngine {
                 if (tVar != null && sVar != null) {
                     SyntaxRunStepResult(dataset, NonparametricAndSurvivalEngine.runKaplanMeier(dataset, tVar, sVar, evVal, fVar, options = options, syntaxUsed = block.text), "Ran Kaplan-Meier")
                 } else SyntaxRunStepResult(dataset, null, "Invalid KM syntax")
+            }
+
+            upper.startsWith("RATIO") -> {
+                val ofMatch = Regex("(\\S+)\\s+WITH\\s+(\\S+)(?:\\s+BY\\s+(\\S+))?", RegexOption.IGNORE_CASE).find(raw.substringBefore("/"))
+                val num = ofMatch?.groupValues?.get(1)?.let { dataset.getVariable(it)?.name }
+                val den = ofMatch?.groupValues?.get(2)?.let { dataset.getVariable(it)?.name }
+                val grp = ofMatch?.groupValues?.get(3)?.takeIf { it.isNotBlank() }?.let { dataset.getVariable(it)?.name }
+                if (num != null && den != null) {
+                    SyntaxRunStepResult(dataset, ExtendedProceduresEngine.runRatioStatistics(dataset, num, den, grp, 1.0 - options.defaultAlpha, options, block.text), "Ran RATIO")
+                } else SyntaxRunStepResult(dataset, null, "Invalid RATIO syntax")
+            }
+
+            upper.startsWith("PROXIMITIES") -> {
+                val vars = raw.substringAfter("PROXIMITIES", "").substringBefore("/").trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                val target = if (upper.contains("VIEW=VARIABLE")) DistanceTarget.VARIABLES else DistanceTarget.CASES
+                val measure = when {
+                    upper.contains("SEUCLID") -> DistanceMeasure.SQUARED_EUCLIDEAN
+                    upper.contains("CORR") -> DistanceMeasure.PEARSON_CORR
+                    upper.contains("COSINE") -> DistanceMeasure.COSINE
+                    upper.contains("CHEBYCHEV") || upper.contains("CHEBYSHEV") -> DistanceMeasure.CHEBYSHEV
+                    else -> DistanceMeasure.EUCLIDEAN
+                }
+                if (vars.size >= 2) {
+                    SyntaxRunStepResult(dataset, ExtendedProceduresEngine.runDistances(dataset, vars, target, measure, upper.contains("STANDARDIZE"), options, block.text), "Ran PROXIMITIES")
+                } else SyntaxRunStepResult(dataset, null, "Need >=2 variables for PROXIMITIES")
+            }
+
+            upper.startsWith("CURVEFIT") -> {
+                val main = extractVarsAfter(raw, "VARIABLES")
+                val bySplit = raw.substringAfter("=", "").substringBefore("/").split(Regex("\\s+WITH\\s+", RegexOption.IGNORE_CASE))
+                val dep = (main.firstOrNull() ?: bySplit.getOrNull(0)?.trim())?.let { dataset.getVariable(it)?.name }
+                val ind = bySplit.getOrNull(1)?.trim()?.split(Regex("[\\s,]+"))?.firstOrNull()?.let { dataset.getVariable(it)?.name }
+                val models = buildSet {
+                    if (upper.contains("LINEAR")) add(CurveModelType.LINEAR)
+                    if (upper.contains("LOGARITHMIC")) add(CurveModelType.LOGARITHMIC)
+                    if (upper.contains("INVERSE")) add(CurveModelType.INVERSE)
+                    if (upper.contains("QUADRATIC")) add(CurveModelType.QUADRATIC)
+                    if (upper.contains("CUBIC")) add(CurveModelType.CUBIC)
+                    if (upper.contains("POWER")) add(CurveModelType.POWER)
+                    if (upper.contains("EXPONENTIAL")) add(CurveModelType.EXPONENTIAL)
+                }.ifEmpty { setOf(CurveModelType.LINEAR, CurveModelType.QUADRATIC, CurveModelType.EXPONENTIAL) }
+                if (dep != null) {
+                    SyntaxRunStepResult(dataset, ExtendedProceduresEngine.runCurveEstimation(dataset, dep, ind, models, !upper.contains("NOPLOT"), options, block.text), "Ran CURVEFIT")
+                } else SyntaxRunStepResult(dataset, null, "Invalid CURVEFIT syntax")
+            }
+
+            upper.startsWith("CLUSTER") -> {
+                val vars = raw.substringAfter("CLUSTER", "").substringBefore("/").trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                val k = com.example.model.toLocalizedIntOrNull(Regex("CLUSTER\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)) ?: 3
+                val linkage = when {
+                    upper.contains("SINGLE") -> HierarchicalLinkage.NEAREST_NEIGHBOR
+                    upper.contains("COMPLETE") -> HierarchicalLinkage.FURTHEST_NEIGHBOR
+                    upper.contains("WARD") -> HierarchicalLinkage.WARD
+                    else -> HierarchicalLinkage.BETWEEN_GROUPS
+                }
+                val dist = if (upper.contains("SEUCLID")) HierarchicalDistance.SQUARED_EUCLIDEAN else HierarchicalDistance.EUCLIDEAN
+                if (vars.isNotEmpty()) {
+                    val res = ExtendedProceduresEngine.runHierarchicalCluster(dataset, vars, k, linkage, dist, upper.contains("ZSCORE"), upper.contains("/SAVE"), options, block.text)
+                    SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Ran CLUSTER")
+                } else SyntaxRunStepResult(dataset, null, "Invalid CLUSTER syntax")
+            }
+
+            upper.startsWith("SURVIVAL") -> {
+                val main = Regex("TABLES\\s*=\\s*([^/]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1) ?: ""
+                val byP = main.split(Regex("\\s+BY\\s+", RegexOption.IGNORE_CASE))
+                val tVar = byP.getOrNull(0)?.trim()?.let { dataset.getVariable(it)?.name }
+                val fVar = byP.getOrNull(1)?.trim()?.let { dataset.getVariable(it)?.name }
+                val sMatch = Regex("STATUS\\s*=\\s*(\\S+)\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)
+                val sVar = sMatch?.groupValues?.get(1)?.let { dataset.getVariable(it)?.name }
+                val evVal = sMatch?.groupValues?.get(2)?.trim() ?: "1"
+                val width = com.example.model.toLocalizedDoubleOrNull(Regex("INTERVALS\\s*=\\s*THRU\\s+\\S+\\s+BY\\s+(\\S+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)) ?: 5.0
+                if (tVar != null && sVar != null) {
+                    SyntaxRunStepResult(dataset, ExtendedProceduresEngine.runLifeTables(dataset, tVar, sVar, evVal, fVar, width, options, block.text), "Ran SURVIVAL")
+                } else SyntaxRunStepResult(dataset, null, "Invalid SURVIVAL syntax")
+            }
+
+            upper.startsWith("COXREG") -> {
+                val tVar = raw.substringAfter("COXREG", "").substringBefore("/").trim().split(Regex("\\s+")).firstOrNull()?.let { dataset.getVariable(it)?.name }
+                val sMatch = Regex("STATUS\\s*=\\s*(\\S+)\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)
+                val sVar = sMatch?.groupValues?.get(1)?.let { dataset.getVariable(it)?.name }
+                val evVal = sMatch?.groupValues?.get(2)?.trim() ?: "1"
+                val covs = extractVarsAfter(raw, "ENTER").ifEmpty {
+                    Regex("/METHOD\\s*=\\s*\\S+\\s+([^/]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.trim()?.split(Regex("[\\s,]+")).orEmpty()
+                }.mapNotNull { dataset.getVariable(it)?.name }
+                if (tVar != null && sVar != null && covs.isNotEmpty()) {
+                    SyntaxRunStepResult(dataset, ExtendedProceduresEngine.runCoxRegression(dataset, tVar, sVar, evVal, covs, 1.0 - options.defaultAlpha, options, block.text), "Ran COXREG")
+                } else SyntaxRunStepResult(dataset, null, "Invalid COXREG syntax")
+            }
+
+            upper.startsWith("ACF") -> {
+                val vars = extractVarsAfter(raw, "VARIABLES")
+                    .ifEmpty { raw.substringAfter("ACF", "").substringBefore("/").trim().split(Regex("[\\s,]+")) }
+                    .mapNotNull { dataset.getVariable(it)?.name }
+                val mxLag = com.example.model.toLocalizedIntOrNull(Regex("MXAUTO\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)) ?: 16
+                val diff = com.example.model.toLocalizedIntOrNull(Regex("DIFF\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)) ?: 0
+                if (vars.isNotEmpty()) {
+                    SyntaxRunStepResult(dataset, ExtendedProceduresEngine.runAutocorrelations(dataset, vars, mxLag, diff, options, block.text), "Ran ACF")
+                } else SyntaxRunStepResult(dataset, null, "Invalid ACF syntax")
+            }
+
+            upper.startsWith("ROC") -> {
+                val main = raw.substringAfter("ROC", "").substringBefore("/").trim()
+                val byP = main.split(Regex("\\s+BY\\s+", RegexOption.IGNORE_CASE))
+                val testVars = byP.getOrNull(0)?.split(Regex("[\\s,]+"))?.mapNotNull { dataset.getVariable(it)?.name }.orEmpty()
+                val stMatch = Regex("(\\S+)\\(([^)]+)\\)").find(byP.getOrNull(1).orEmpty())
+                val stVar = stMatch?.groupValues?.get(1)?.let { dataset.getVariable(it)?.name }
+                val posVal = stMatch?.groupValues?.get(2)?.trim() ?: "1"
+                if (testVars.isNotEmpty() && stVar != null) {
+                    SyntaxRunStepResult(dataset, ExtendedProceduresEngine.runRocCurve(dataset, testVars, stVar, posVal, !upper.contains("SMALLER"), 1.0 - options.defaultAlpha, !upper.contains("NOREFERENCE"), upper.contains("COORDINATES"), options, block.text), "Ran ROC")
+                } else SyntaxRunStepResult(dataset, null, "Invalid ROC syntax")
+            }
+
+            upper.startsWith("MULT RESPONSE") -> {
+                val grpMatch = Regex("GROUPS\\s*=\\s*(\\$\\w+)\\s*[^(]*\\(([^)]+)\\)\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)
+                val setName = grpMatch?.groupValues?.get(1)
+                    ?: Regex("(\\$\\w+)").find(raw)?.groupValues?.get(1) ?: "\$multset"
+                val countedVal = grpMatch?.groupValues?.get(3)?.trim() ?: "1"
+                val varsPart = Regex("GROUPS\\s*=\\s*\\$\\w+\\s+[^(]+", RegexOption.IGNORE_CASE).find(raw)?.value?.substringAfter(setName, "")?.trim().orEmpty()
+                val setVars = varsPart.split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                    .ifEmpty { dataset.variables.take(3).map { it.name } }
+                val tblMatch = Regex("/TABLES\\s*=\\s*([^/]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+                val groupVar = tblMatch?.split(Regex("\\s+BY\\s+", RegexOption.IGNORE_CASE))?.getOrNull(1)?.trim()?.split(Regex("\\s+"))?.firstOrNull()?.let { dataset.getVariable(it)?.name }
+                val out = if (groupVar != null) {
+                    NonparametricAndSurvivalEngine.runMultipleResponseCrosstabs(dataset, setName, setVars, true, countedVal, 1.0, 10.0, groupVar, options, block.text)
+                } else {
+                    NonparametricAndSurvivalEngine.runMultipleResponse(dataset, setName, setVars, true, countedVal, 1.0, 10.0, options, block.text)
+                }
+                SyntaxRunStepResult(dataset, out, "Ran MULT RESPONSE")
+            }
+
+            upper.startsWith("ANOMALY") -> {
+                val vars = extractVarsAfter(raw, "VARIABLES")
+                    .ifEmpty { raw.substringAfter("ANOMALY", "").substringBefore("/").trim().split(Regex("[\\s,]+")) }
+                    .mapNotNull { dataset.getVariable(it)?.name }
+                    .ifEmpty { dataset.variables.filter { it.type.isNumericLike }.map { it.name } }
+                val res = DataManagementEngine.identifyUnusualCases(dataset, vars, 3, options, block.text)
+                SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Ran ANOMALY")
             }
 
             else -> {

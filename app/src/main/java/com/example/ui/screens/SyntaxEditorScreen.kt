@@ -343,7 +343,7 @@ fun SyntaxEditorScreen(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.align(Alignment.CenterVertically)
                     )
-                    state.variables.take(14).forEach { v ->
+                    state.variables.forEach { v ->
                         SuggestionChip(v.name) {
                             val inserted = insertAtCursor(tfValue, "${v.name} ")
                             tfValue = inserted

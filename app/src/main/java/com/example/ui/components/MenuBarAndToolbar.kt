@@ -37,7 +37,10 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FilterAlt
@@ -165,6 +168,11 @@ fun SpssMenuAndToolbar(
     onSaveAsData: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
+    onCutCell: () -> Unit,
+    onCopyCell: () -> Unit,
+    onPasteCell: () -> Unit,
+    onDeleteSelectedCase: () -> Unit,
+    onDeleteSelectedVariable: () -> Unit,
     onInsertCase: () -> Unit,
     onInsertVariable: () -> Unit,
     onCopyOutput: () -> Unit,
@@ -417,13 +425,23 @@ fun SpssMenuAndToolbar(
                             }
 
                             TopMenuCategory.EDIT -> {
+                                val canEditCell = state.activeWindow == WorkspaceWindow.DATA_EDITOR &&
+                                    state.dataEditorTab == DataEditorTab.DATA_VIEW &&
+                                    state.dataset.cases.isNotEmpty() &&
+                                    state.dataset.variables.isNotEmpty()
                                 MenuEntry(s.editUndo, Icons.AutoMirrored.Filled.Undo, enabled = state.undoAvailable) { openMenu = null; onUndo() }
                                 MenuEntry(s.editRedo, Icons.AutoMirrored.Filled.Redo, enabled = state.redoAvailable) { openMenu = null; onRedo() }
+                                HorizontalDivider()
+                                MenuEntry(s.editCutCell, Icons.Default.ContentCut, enabled = canEditCell, tag = "menu_edit_cut_cell") { openMenu = null; onCutCell() }
+                                MenuEntry(s.editCopyCell, Icons.Default.ContentCopy, enabled = canEditCell, tag = "menu_edit_copy_cell") { openMenu = null; onCopyCell() }
+                                MenuEntry(s.editPasteCell, Icons.Default.ContentPaste, enabled = canEditCell && state.cellClipboard != null, tag = "menu_edit_paste_cell") { openMenu = null; onPasteCell() }
                                 HorizontalDivider()
                                 MenuEntry(s.editFindReplace, Icons.Default.FindReplace) { openMenu = null; onOpenDialog(ActiveDialog.FindReplace) }
                                 MenuEntry(s.editGoToCaseVar, Icons.Default.CompareArrows) { openMenu = null; onOpenDialog(ActiveDialog.GoToCaseVar) }
                                 MenuEntry(s.editInsertCase, Icons.Default.Add) { openMenu = null; onInsertCase() }
                                 MenuEntry(s.editInsertVar, Icons.Default.Add) { openMenu = null; onInsertVariable() }
+                                MenuEntry(s.editDeleteCase, Icons.Default.Delete, enabled = state.dataset.cases.isNotEmpty(), tag = "menu_edit_delete_case") { openMenu = null; onDeleteSelectedCase() }
+                                MenuEntry(s.editDeleteVar, Icons.Default.Delete, enabled = state.dataset.variables.size > 1, tag = "menu_edit_delete_var") { openMenu = null; onDeleteSelectedVariable() }
                                 HorizontalDivider()
                                 MenuEntry(s.editCopyOutput, Icons.Default.ContentCopy) { openMenu = null; onCopyOutput() }
                                 MenuEntry(s.editOptions, Icons.Default.Settings) { openMenu = null; onOpenDialog(ActiveDialog.Options(0)) }
@@ -583,7 +601,8 @@ fun SpssMenuAndToolbar(
                                 CascadingSubmenuParent(s.analyzeSubMultResp, Icons.Default.Checklist, expandedAnalyzeSubmenu == AnalyzeSubmenu.MULT_RESPONSE, "analyze_sub_mr") { toggleSub(AnalyzeSubmenu.MULT_RESPONSE) }
                                 AnimatedVisibility(visible = expandedAnalyzeSubmenu == AnalyzeSubmenu.MULT_RESPONSE) {
                                     CascadingSubmenuContainer {
-                                        MenuEntry(s.analyzeMultRespFreq, Icons.Default.Checklist) { launchAnalyze(ActiveDialog.MultipleResponse) }
+                                        MenuEntry(s.analyzeMultRespFreq, Icons.Default.Checklist, tag = "menu_analyze_mr_freq") { launchAnalyze(ActiveDialog.MultipleResponse) }
+                                        MenuEntry(s.analyzeMultRespCross, Icons.Default.GridOn, tag = "menu_analyze_mr_cross") { launchAnalyze(ActiveDialog.MultipleResponseCrosstabs) }
                                     }
                                 }
 

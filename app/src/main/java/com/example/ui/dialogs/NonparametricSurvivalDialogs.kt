@@ -787,8 +787,11 @@ fun NonparamKRelDialog(
 @Composable
 fun MultipleResponseDialog(
     dataset: Dataset,
+    crosstabsMode: Boolean = false,
     onDismiss: () -> Unit,
-    onRun: (String, List<String>, Boolean, String, Double, Double) -> Unit
+    onRun: (String, List<String>, Boolean, String, Double, Double) -> Unit,
+    onRunCrosstabs: (String, List<String>, Boolean, String, Double, Double, String) -> Unit = { _, _, _, _, _, _, _ -> },
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     var setName by remember { mutableStateOf("\$MultiResp") }
     var vars by remember { mutableStateOf(listOf<String>()) }
@@ -796,27 +799,40 @@ fun MultipleResponseDialog(
     var countedVal by remember { mutableStateOf("1") }
     var catMin by remember { mutableStateOf("1") }
     var catMax by remember { mutableStateOf("10") }
+    var groupVar by remember { mutableStateOf<String?>(null) }
 
     SpssDialogShell(
-        title = "Multiple Response Frequencies",
-        subtitle = "Analyze > Multiple Response > Frequencies...",
+        title = if (crosstabsMode) "Multiple Response Crosstabs" else "Multiple Response Frequencies",
+        subtitle = if (crosstabsMode) "Analyze > Multiple Response > Crosstabs..." else "Analyze > Multiple Response > Frequencies...",
         onDismiss = onDismiss,
-        okEnabled = setName.isNotBlank() && vars.size >= 2,
+        okEnabled = setName.isNotBlank() && vars.size >= 2 && (!crosstabsMode || groupVar != null),
         onOk = {
-            onRun(
-                setName.trim(),
-                vars,
-                dichMode,
-                countedVal.trim(),
-                catMin.toLocalizedDoubleOrNull() ?: 1.0,
-                catMax.toLocalizedDoubleOrNull() ?: 10.0
-            )
+            val minC = catMin.toLocalizedDoubleOrNull() ?: 1.0
+            val maxC = catMax.toLocalizedDoubleOrNull() ?: 10.0
+            if (crosstabsMode && groupVar != null) {
+                onRunCrosstabs(setName.trim(), vars, dichMode, countedVal.trim(), minC, maxC, groupVar!!)
+            } else {
+                onRun(setName.trim(), vars, dichMode, countedVal.trim(), minC, maxC)
+            }
         },
-        onReset = { setName = "\$MultiResp"; vars = emptyList(); dichMode = true; countedVal = "1" }
+        onPaste = {
+            val cleanSet = setName.trim().let { if (it.startsWith("\$")) it else "\$$it" }
+            val defClause = if (dichMode) "${vars.joinToString(" ")} ($countedVal)" else "${vars.joinToString(" ")} ($catMin,$catMax)"
+            val cmdClause = if (crosstabsMode && groupVar != null) "/TABLES=$cleanSet BY $groupVar." else "/FREQUENCIES=$cleanSet."
+            onPasteSyntax("MULT RESPONSE GROUPS=$cleanSet ($defClause)\n  $cmdClause")
+        },
+        onReset = {
+            setName = "\$MultiResp"; vars = emptyList(); dichMode = true; countedVal = "1"
+            catMin = "1"; catMax = "10"; groupVar = null
+        }
     ) {
         OutlinedTextField(value = setName, onValueChange = { setName = it }, label = { Text("Multiple Response Set Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(6.dp))
         MultiVariableTransferBox(dataset.variables, vars, "Variables in Set (>=2):", { vars = vars + it }, { vars = vars - it })
+        if (crosstabsMode) {
+            Spacer(Modifier.height(6.dp))
+            SingleVariableSelector("Column Grouping Variable:", dataset.variables.filter { it.name !in vars }, groupVar) { groupVar = it }
+        }
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable { dichMode = true }) {

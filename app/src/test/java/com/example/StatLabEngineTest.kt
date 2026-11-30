@@ -16,6 +16,7 @@ import com.example.model.Dataset
 import com.example.model.ErrorBarType
 import com.example.model.MeasurementLevel
 import com.example.model.OutputNode
+import com.example.model.OutputSection
 import com.example.model.SortCriterion
 import com.example.model.VariableDef
 import com.example.model.VariableType
@@ -361,4 +362,145 @@ class StatLabEngineTest {
         assertEquals(vals1, vals2)
         assertTrue(r1.section.nodes.any { it is OutputNode.PivotTableNode })
     }
+
+    @Test
+    fun `seeded rng determinism and RV plus IDF functions work in compute and syntax`() {
+        val demo = SampleDatasets.createDemoSav()
+        val rngCmd1 = SyntaxEngine.parseCommandBlocks("SET RNG=MT MTINDEX=777.").first()
+        val compCmd = SyntaxEngine.parseCommandBlocks("COMPUTE sim_u = RV.UNIFORM(0, 100).").first()
+        SyntaxEngine.executeBlock(rngCmd1, demo, AppOptions())
+        val dsRun1 = SyntaxEngine.executeBlock(compCmd, demo, AppOptions()).updatedDataset!!
+
+        SyntaxEngine.executeBlock(rngCmd1, demo, AppOptions())
+        val dsRun2 = SyntaxEngine.executeBlock(compCmd, demo, AppOptions()).updatedDataset!!
+
+        val run1Vals = dsRun1.cases.map { it["sim_u"]!!.toDouble() }
+        val run2Vals = dsRun2.cases.map { it["sim_u"]!!.toDouble() }
+        assertEquals(run1Vals, run2Vals)
+        assertTrue(run1Vals.all { it in 0.0..100.0 })
+
+        val idfNorm = ExpressionEvaluator.evaluate("IDF.NORMAL(0.975, 0, 1)", emptyMap(), demo).asDouble()!!
+        assertEquals(1.95996, idfNorm, 1e-3)
+
+        val rvNorm = ExpressionEvaluator.evaluate("RV.NORMAL(۱۰, ۲)", emptyMap(), demo).asDouble()
+        assertNotNull(rvNorm)
+    }
+
+    @Test
+    fun `weighted descriptives, crosstabs ordinal measures, tamhane t2, regression save, and MR crosstabs work accurately`() {
+        val demo = SampleDatasets.createDemoSav()
+        val weightedDs = demo.copy(weightVariable = "ownpda")
+        val descRes = StatisticsEngine.runDescriptivesAdvanced(
+            dataset = weightedDs,
+            variableNames = listOf("age", "income"),
+            config = com.example.engine.DescriptivesConfig(),
+            options = AppOptions(),
+            syntaxUsed = "DESCRIPTIVES VARIABLES=age income."
+        )
+        assertTrue(descRes.section.nodes.any { it is OutputNode.PivotTableNode })
+
+        val crossSec = StatisticsEngine.runCrosstabs(
+            dataset = demo,
+            rowVarName = "ownpda",
+            colVarName = "internet",
+            layerVarName = null,
+            cells = CrosstabsCellsConfig(
+                observedCount = true,
+                includeChiSquare = true,
+                includeGamma = true,
+                includeSomersD = true,
+                includeKendallTauB = true,
+                includeKendallTauC = true,
+                includeSpearman = true,
+                includeEta = true
+            ),
+            options = AppOptions(),
+            syntaxUsed = "CROSSTABS /TABLES=ownpda BY internet /STATISTICS=CHISQ GAMMA SOMERSD BTAU CTAU CORR ETA."
+        )
+        val crossTitles = crossSec.nodes.filterIsInstance<OutputNode.PivotTableNode>().map { it.title }
+        assertTrue(crossTitles.any { it.contains("Symmetric Measures") })
+        assertTrue(crossTitles.any { it.contains("Directional Measures") })
+
+        val anovaSec = com.example.engine.InferentialAndScaleEngine.runOneWayAnova(
+            dataset = demo,
+            dependentVars = listOf("income"),
+            factorVarName = "ed",
+            includeDescriptives = false,
+            includeHomogeneity = true,
+            includeWelch = true,
+            postHocMethods = setOf(com.example.engine.PostHocMethod.TAMHANE_T2),
+            confidenceLevel = 0.95,
+            options = AppOptions(),
+            syntaxUsed = "ONEWAY income BY ed /POSTHOC=T2."
+        )
+        val anovaPivots = anovaSec.nodes.filterIsInstance<OutputNode.PivotTableNode>()
+        assertTrue(anovaPivots.any { p -> p.records.any { r -> (r.dimensions["Method"] ?: "").contains("Tamhane") } })
+
+        val regRes = com.example.engine.MultivariateAndRegressionEngine.runLinearRegressionWithSave(
+            dataset = demo,
+            depVarName = "income",
+            blocks = listOf(listOf("age", "employ")),
+            method = com.example.engine.RegressionMethod.ENTER,
+            includeCollinearity = true,
+            includeDurbinWatson = true,
+            includeR2Change = false,
+            includeConfidenceIntervals = true,
+            saveConfig = com.example.engine.LinearRegressionSaveConfig(
+                saveUnstdPred = true,
+                saveStdPred = true,
+                saveUnstdResid = true,
+                saveStdResid = true,
+                saveCooks = true,
+                saveLeverage = true
+            ),
+            options = AppOptions(),
+            syntaxUsed = "REGRESSION /DEPENDENT income /METHOD=ENTER age employ /SAVE PRED ZPRED RESID ZRESID COOK LEVER."
+        )
+        val savedDs = regRes.updatedDataset!!
+        listOf("PRE_1", "ZPR_1", "RES_1", "ZRE_1", "COO_1", "LEV_1").forEach { col ->
+            assertTrue("Missing saved column $col", savedDs.variables.any { it.name == col })
+        }
+
+        val mrCross = com.example.engine.NonparametricAndSurvivalEngine.runMultipleResponseCrosstabs(
+            dataset = demo,
+            setName = "\$Tech",
+            varNames = listOf("ownpda", "internet"),
+            dichotomiesMode = true,
+            countedValue = "1",
+            groupVarName = "gender",
+            options = AppOptions(),
+            syntaxUsed = "MULT RESPONSE GROUPS=\$Tech (ownpda internet (1)) /TABLES=\$Tech BY gender."
+        )
+        assertTrue(mrCross.nodes.filterIsInstance<OutputNode.PivotTableNode>().size >= 2)
+    }
+
+    @Test
+    fun `expanded syntax engine executes IF, COUNT, AUTORECODE, RANK, NPAR TESTS, and GLM`() {
+        val demo = SampleDatasets.createDemoSav()
+        val script = """
+            IF (age >= 40) senior_flag = 1.
+            COUNT tech_cnt = ownpda internet (1).
+            AUTORECODE VARIABLES=marital /INTO marital_code.
+            RANK VARIABLES=income /RANK INTO r_income.
+            NPAR TESTS /BINOMIAL (0.50)=gender.
+            GLM age income BY gender.
+        """.trimIndent()
+        val blocks = SyntaxEngine.parseCommandBlocks(script)
+        assertEquals(6, blocks.size)
+
+        var curDs = demo
+        val outputs = mutableListOf<OutputSection>()
+        for (blk in blocks) {
+            val res = SyntaxEngine.executeBlock(blk, curDs, AppOptions())
+            res.updatedDataset?.let { curDs = it }
+            res.newOutputSection?.let { outputs.add(it) }
+        }
+        assertTrue(curDs.variables.any { it.name == "senior_flag" })
+        assertTrue(curDs.variables.any { it.name == "tech_cnt" })
+        assertTrue(curDs.variables.any { it.name == "marital_code" })
+        assertTrue(curDs.variables.any { it.name == "r_income" })
+        assertTrue(outputs.any { it.title.contains("Binomial") })
+        assertTrue(outputs.any { it.title.contains("GLM") })
+    }
 }
+

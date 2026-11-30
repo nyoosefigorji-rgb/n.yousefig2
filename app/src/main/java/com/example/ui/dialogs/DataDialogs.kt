@@ -198,7 +198,20 @@ fun SelectCasesDialog(
             val syn = when (mode) {
                 SelectCasesMode.ALL_CASES -> "USE ALL."
                 SelectCasesMode.IF_CONDITION -> "SELECT IF ($ifExpr)."
-                else -> "FILTER BY filter_\$."
+                SelectCasesMode.RANDOM_SAMPLE -> if (!randomIsExact) {
+                    val frac = ((com.example.model.toLocalizedIntOrNull(approxPct) ?: 50).coerceIn(1, 100)) / 100.0
+                    "SAMPLE $frac."
+                } else {
+                    val k = com.example.model.toLocalizedIntOrNull(exactCnt) ?: 50
+                    val n = com.example.model.toLocalizedIntOrNull(exactPool) ?: dataset.cases.size
+                    "SAMPLE $k FROM $n."
+                }
+                SelectCasesMode.TIME_OR_CASE_RANGE -> {
+                    val f = com.example.model.toLocalizedIntOrNull(rangeFirst) ?: 1
+                    val l = com.example.model.toLocalizedIntOrNull(rangeLast) ?: dataset.cases.size
+                    "SELECT IF (\$CASENUM >= $f & \$CASENUM <= $l)."
+                }
+                SelectCasesMode.FILTER_VARIABLE -> "FILTER BY ${filterVar ?: "filter_\$"}."
             }
             onPasteSyntax(syn)
         },
@@ -235,7 +248,7 @@ fun SelectCasesDialog(
                 }
                 Spacer(Modifier.height(4.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    dataset.variables.take(12).forEach { v ->
+                    dataset.variables.forEach { v ->
                         Surface(
                             shape = RoundedCornerShape(4.dp),
                             color = MaterialTheme.colorScheme.primaryContainer,
@@ -307,7 +320,8 @@ fun SelectCasesDialog(
 fun DefineDatesDialog(
     dataset: Dataset,
     onDismiss: () -> Unit,
-    onGenerateDateVar: (VariableDef, List<String>) -> Unit
+    onGenerateDateVar: (VariableDef, List<String>) -> Unit,
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     var pattern by remember { mutableStateOf("Weeks, Days") }
     var startYear by remember { mutableStateOf("2026") }
@@ -339,6 +353,15 @@ fun DefineDatesDialog(
             )
             onGenerateDateVar(def, values)
             onDismiss()
+        },
+        onPaste = {
+            val dateCmd = when (pattern) {
+                "Years" -> "DATE Y $startYear."
+                "Years, Quarters" -> "DATE Y $startYear Q $startWeek."
+                "Years, Months" -> "DATE Y $startYear M $startWeek."
+                else -> "DATE W $startYear D $startWeek."
+            }
+            onPasteSyntax(dateCmd)
         }
     ) {
         Text("Cases Are:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)

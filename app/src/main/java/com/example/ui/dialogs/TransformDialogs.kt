@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -249,7 +250,8 @@ fun ComputeVariableDialog(
 fun VisualBinningDialog(
     dataset: Dataset,
     onDismiss: () -> Unit,
-    onApplyBinning: (String, String, String, List<Double>, Boolean, List<String>) -> Unit
+    onApplyBinning: (String, String, String, List<Double>, Boolean, List<String>) -> Unit,
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     val numericVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
     var step by remember { mutableIntStateOf(1) } // 1 = select var, 2 = main visual binning
@@ -257,9 +259,11 @@ fun VisualBinningDialog(
     var binnedVarName by remember(selectedVarName) { mutableStateOf("${selectedVarName}_bin") }
     var binnedVarLabel by remember(selectedVarName) { mutableStateOf("$selectedVarName (Binned)") }
     var upperIncluded by remember { mutableStateOf(false) } // Upper endpoints excluded (<) by default
+    var cutMode by remember { mutableIntStateOf(0) } // 0 = Equal Width, 1 = Equal Percentiles, 2 = Mean +/- SD
     var firstCutpoint by remember { mutableStateOf("25") }
     var numCutpoints by remember { mutableStateOf("3") }
     var cutWidth by remember { mutableStateOf("25") }
+    var pctGroups by remember { mutableStateOf("4") }
     var cutpoints by remember { mutableStateOf(listOf(25.0, 50.0, 75.0)) }
     var binLabels by remember { mutableStateOf(listOf("< 25", "25 - 49", "50 - 74", "75+")) }
 
@@ -300,7 +304,25 @@ fun VisualBinningDialog(
             } else {
                 onApplyBinning(selectedVarName, binnedVarName.trim(), binnedVarLabel.trim(), cutpoints, upperIncluded, binLabels)
             }
-        }
+        },
+        onPaste = if (step == 2 && selectedVarName.isNotBlank() && cutpoints.isNotEmpty()) {
+            {
+                val rules = buildList {
+                    cutpoints.forEachIndexed { idx, cp ->
+                        val cpStr = formatCleanDecimal(cp, 4)
+                        if (idx == 0) add("(LOWEST THRU $cpStr = 1)")
+                        else {
+                            val prevStr = formatCleanDecimal(cutpoints[idx - 1], 4)
+                            add("($prevStr THRU $cpStr = ${idx + 1})")
+                        }
+                    }
+                    add("(${formatCleanDecimal(cutpoints.last(), 4)} THRU HIGHEST = ${cutpoints.size + 1})")
+                }
+                onPasteSyntax(
+                    "RECODE $selectedVarName ${rules.joinToString(" ")} INTO ${binnedVarName.trim()}.\nVARIABLE LABELS ${binnedVarName.trim()} '${binnedVarLabel.trim()}'."
+                )
+            }
+        } else null
     ) {
         if (step == 1) {
             Text("Select a Scale or Ordinal variable to scan and bin into categories:", style = MaterialTheme.typography.bodySmall)
@@ -377,22 +399,77 @@ fun VisualBinningDialog(
             }
 
             Spacer(Modifier.height(8.dp))
-            Text("Make Cutpoints (Equal Width Intervals):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(value = firstCutpoint, onValueChange = { firstCutpoint = it }, label = { Text("First") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = numCutpoints, onValueChange = { numCutpoints = it }, label = { Text("Count") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = cutWidth, onValueChange = { cutWidth = it }, label = { Text("Width") }, singleLine = true, modifier = Modifier.weight(1f))
-                Button(
-                    onClick = {
-                        val f = firstCutpoint.toLocalizedDoubleOrNull() ?: 25.0
-                        val n = (numCutpoints.toLocalizedIntOrNull() ?: 3).coerceIn(1, 15)
-                        val w = cutWidth.toLocalizedDoubleOrNull() ?: 25.0
-                        val nextCuts = List(n) { idx -> f + idx * w }
-                        cutpoints = nextCuts
-                        binLabels = (0..nextCuts.size).map { i -> StatisticsEngine.defaultBinLabel(nextCuts, i, upperIncluded) }
-                    },
-                    contentPadding = PaddingValues(horizontal = 10.dp)
-                ) { Text("Apply") }
+            Text("Make Cutpoints Method:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Equal Width", "Equal Percentiles", "Mean ± SD").forEachIndexed { idx, lbl ->
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (cutMode == idx) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .border(1.dp, if (cutMode == idx) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                            .clickable { cutMode = idx }
+                    ) {
+                        Text(lbl, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            when (cutMode) {
+                0 -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = firstCutpoint, onValueChange = { firstCutpoint = it }, label = { Text("First") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = numCutpoints, onValueChange = { numCutpoints = it }, label = { Text("Count") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = cutWidth, onValueChange = { cutWidth = it }, label = { Text("Width") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            val f = firstCutpoint.toLocalizedDoubleOrNull() ?: 25.0
+                            val n = (numCutpoints.toLocalizedIntOrNull() ?: 3).coerceIn(1, 20)
+                            val w = cutWidth.toLocalizedDoubleOrNull() ?: 25.0
+                            val nextCuts = List(n) { idx -> f + idx * w }
+                            cutpoints = nextCuts
+                            binLabels = (0..nextCuts.size).map { i -> StatisticsEngine.defaultBinLabel(nextCuts, i, upperIncluded) }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) { Text("Apply") }
+                }
+                1 -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = pctGroups, onValueChange = { pctGroups = it }, label = { Text("Equal Groups (e.g. 4 = Quartiles)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(
+                        enabled = scannedValues.size >= 2,
+                        onClick = {
+                            val g = (pctGroups.toLocalizedIntOrNull() ?: 4).coerceIn(2, 20)
+                            val nextCuts = (1 until g).map { k ->
+                                val pos = k.toDouble() / g * (scannedValues.size - 1)
+                                val lo = pos.toInt().coerceIn(0, scannedValues.lastIndex)
+                                val hi = (lo + 1).coerceIn(0, scannedValues.lastIndex)
+                                val frac = pos - lo
+                                scannedValues[lo] * (1.0 - frac) + scannedValues[hi] * frac
+                            }.distinct().sorted()
+                            if (nextCuts.isNotEmpty()) {
+                                cutpoints = nextCuts
+                                binLabels = (0..nextCuts.size).map { i -> StatisticsEngine.defaultBinLabel(nextCuts, i, upperIncluded) }
+                            }
+                        }
+                    ) { Text("Apply") }
+                }
+                else -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf(1, 2, 3).forEach { maxSd ->
+                        OutlinedButton(
+                            enabled = scannedValues.size >= 2,
+                            onClick = {
+                                val mean = scannedValues.average()
+                                val ss = scannedValues.sumOf { (it - mean) * (it - mean) }
+                                val sd = kotlin.math.sqrt(ss / (scannedValues.size - 1).coerceAtLeast(1))
+                                val nextCuts = (-maxSd..maxSd).map { k -> mean + k * sd }.distinct().sorted()
+                                if (nextCuts.isNotEmpty()) {
+                                    cutpoints = nextCuts
+                                    binLabels = (0..nextCuts.size).map { i -> StatisticsEngine.defaultBinLabel(nextCuts, i, upperIncluded) }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text("±$maxSd SD", fontSize = 11.sp) }
+                    }
+                }
             }
 
             Spacer(Modifier.height(6.dp))
@@ -418,7 +495,14 @@ fun VisualBinningDialog(
             }
 
             Spacer(Modifier.height(6.dp))
-            Column(modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp)).padding(6.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 170.dp)
+                    .verticalScroll(rememberScrollState())
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                    .padding(6.dp)
+            ) {
                 Text("Cutpoint Grid:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 (0..cutpoints.size).forEach { i ->
                     val cpText = if (i < cutpoints.size) formatCleanDecimal(cutpoints[i], 2) else "HIGH"
@@ -439,7 +523,8 @@ fun DateTimeWizardDialog(
     dataset: Dataset,
     onDismiss: () -> Unit,
     onComputeBetween: (String, String, String, String, String, String) -> Unit,
-    onAddDuration: (String, String?, Double?, String, Boolean, String, String) -> Unit
+    onAddDuration: (String, String?, Double?, String, Boolean, String, String) -> Unit,
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     val dateVars = remember(dataset.variables) { dataset.variables.filter { it.type == VariableType.DATE } }
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
@@ -490,7 +575,24 @@ fun DateTimeWizardDialog(
                     onDismiss()
                 }
             }
-        }
+        },
+        onPaste = if (step >= 1 && mainTask != 0) {
+            {
+                val expr = if (mainTask == 1) {
+                    val diff = "DATEDIFF($date1, $date2, '${unit.lowercase()}')"
+                    when (treatment) {
+                        "truncate" -> "TRUNC($diff)"
+                        "round" -> "RND($diff)"
+                        else -> diff
+                    }
+                } else {
+                    val durExpr = durationConst.toLocalizedDoubleOrNull()?.toString() ?: durationVar.ifBlank { "1" }
+                    val signedDur = if (isSubtraction) "-($durExpr)" else durExpr
+                    "DATESUM($date1, $signedDur, '${unit.lowercase()}')"
+                }
+                onPasteSyntax("COMPUTE ${resultVarName.trim()} = $expr.\nVARIABLE LABELS ${resultVarName.trim()} '${resultVarLabel.trim()}'.\nEXECUTE.")
+            }
+        } else null
     ) {
         when (step) {
             0 -> {
@@ -503,7 +605,7 @@ fun DateTimeWizardDialog(
                 if (mainTask == 0) {
                     Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.padding(8.dp)) {
                         Text(
-                            "Date variables store calendar dates (e.g. 15-Nov-2026). Use the wizard to compute durations between dates or add/subtract years, months, weeks, or days. Tip: Load upgrade.sav from Utilities > Sample Files to test!",
+                            "Date variables store calendar dates (e.g. 15-Nov-2026). Use the wizard to compute durations between dates or add/subtract years, months, weeks, or days. Tip: Load upgrade.xlsx from Utilities > Sample Files to test!",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(10.dp)
                         )

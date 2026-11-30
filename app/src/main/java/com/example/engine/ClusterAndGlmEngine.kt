@@ -87,7 +87,7 @@ object ClusterAndGlmEngine {
                 for (j in 0 until p) {
                     val raw = row[vars[j].name]
                     if (vars[j].isMissingValue(raw)) { ok = false; break }
-                    val d = raw?.trim()?.toDoubleOrNull()
+                    val d = com.example.model.toLocalizedDoubleOrNull(raw)
                     if (d == null) { ok = false; break }
                     tmp[j] = d
                 }
@@ -302,7 +302,7 @@ object ClusterAndGlmEngine {
             for (j in 0 until contCount) {
                 val raw = r[contDefs[j].name]
                 if (contDefs[j].isMissingValue(raw)) { ok = false; break }
-                val d = raw?.trim()?.toDoubleOrNull()
+                val d = com.example.model.toLocalizedDoubleOrNull(raw)
                 if (d == null) { ok = false; break }
                 cArr[j] = d
             }
@@ -668,7 +668,7 @@ object ClusterAndGlmEngine {
                 for (j in 0 until p) {
                     val yr = r[dvs[j].name]
                     if (dvs[j].isMissingValue(yr)) { ok = false; break }
-                    val d = yr?.trim()?.toDoubleOrNull()
+                    val d = com.example.model.toLocalizedDoubleOrNull(yr)
                     if (d == null) { ok = false; break }
                     tmp[j] = d
                 }
@@ -944,7 +944,7 @@ object ClusterAndGlmEngine {
                 for (j in 0 until k) {
                     val yr = r[wVars[j].name]
                     if (wVars[j].isMissingValue(yr)) { ok = false; break }
-                    val d = yr?.trim()?.toDoubleOrNull()
+                    val d = com.example.model.toLocalizedDoubleOrNull(yr)
                     if (d == null) { ok = false; break }
                     tmp[j] = d
                 }

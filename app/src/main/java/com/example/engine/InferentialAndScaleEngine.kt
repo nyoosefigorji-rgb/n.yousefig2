@@ -36,7 +36,8 @@ enum class PostHocMethod(val label: String) {
     BONFERRONI("Bonferroni"),
     SCHEFFE("Scheffe"),
     DUNCAN("Duncan"),
-    GAMES_HOWELL("Games-Howell")
+    GAMES_HOWELL("Games-Howell"),
+    TAMHANE_T2("Tamhane's T2")
 }
 
 enum class CorrCoefficient(val label: String) {
@@ -57,7 +58,7 @@ object InferentialAndScaleEngine {
             EngineCancellation.checkInterrupt(rIdx++)
             val raw = r[name]
             if (v.isMissingValue(raw)) continue
-            val d = raw?.trim()?.toDoubleOrNull() ?: continue
+            val d = com.example.model.toLocalizedDoubleOrNull(raw) ?: continue
             if (n == cap) {
                 cap *= 2
                 arr = arr.copyOf(cap)
@@ -613,7 +614,7 @@ object InferentialAndScaleEngine {
                 for (j in 0 until k) {
                     val raw = r[vars[j].name]
                     if (vars[j].isMissingValue(raw)) { ok = false; break }
-                    val d = raw?.trim()?.toDoubleOrNull()
+                    val d = com.example.model.toLocalizedDoubleOrNull(raw)
                     if (d == null) { ok = false; break }
                     tmpRow[j] = d
                 }
@@ -1015,7 +1016,7 @@ object InferentialAndScaleEngine {
         val vars = testVars.mapNotNull { dataset.getVariable(it) }
         val activeRows = if (isListwise && vars.size > 1) {
             dataset.activeCases().filter { r ->
-                vars.all { v -> val raw = r[v.name]; !v.isMissingValue(raw) && raw?.trim()?.toDoubleOrNull() != null }
+                vars.all { v -> val raw = r[v.name]; !v.isMissingValue(raw) && com.example.model.toLocalizedDoubleOrNull(raw) != null }
             }
         } else dataset.activeCases()
 
@@ -1147,7 +1148,7 @@ object InferentialAndScaleEngine {
         val vars = testVars.mapNotNull { dataset.getVariable(it) }
         val activeRows = if (isListwise && vars.size > 1) {
             dataset.activeCases().filter { r ->
-                !grpVar.isMissingValue(r[grpVar.name]) && vars.all { v -> val raw = r[v.name]; !v.isMissingValue(raw) && raw?.trim()?.toDoubleOrNull() != null }
+                !grpVar.isMissingValue(r[grpVar.name]) && vars.all { v -> val raw = r[v.name]; !v.isMissingValue(raw) && com.example.model.toLocalizedDoubleOrNull(raw) != null }
             }
         } else dataset.activeCases()
 
@@ -1168,14 +1169,17 @@ object InferentialAndScaleEngine {
                     val gRaw = r[grpVar.name]
                     val vRaw = r[v.name]
                     if (grpVar.isMissingValue(gRaw) || v.isMissingValue(vRaw)) continue
-                    val y = vRaw?.trim()?.toDoubleOrNull() ?: continue
+                    val y = com.example.model.toLocalizedDoubleOrNull(vRaw) ?: continue
                     if (cutPoint != null) {
-                        val gx = gRaw?.trim()?.toDoubleOrNull() ?: continue
+                        val gx = com.example.model.toLocalizedDoubleOrNull(gRaw) ?: continue
                         if (gx >= cutPoint) g1List.add(y) else g2List.add(y)
                     } else {
                         val gClean = gRaw?.trim().orEmpty()
-                        val match1 = gClean == group1Val.trim() || (gClean.toDoubleOrNull() != null && group1Val.trim().toDoubleOrNull() == gClean.toDoubleOrNull())
-                        val match2 = gClean == group2Val.trim() || (gClean.toDoubleOrNull() != null && group2Val.trim().toDoubleOrNull() == gClean.toDoubleOrNull())
+                        val gNum = com.example.model.toLocalizedDoubleOrNull(gClean)
+                        val g1Num = com.example.model.toLocalizedDoubleOrNull(group1Val)
+                        val g2Num = com.example.model.toLocalizedDoubleOrNull(group2Val)
+                        val match1 = gClean == group1Val.trim() || (gNum != null && g1Num == gNum)
+                        val match2 = gClean == group2Val.trim() || (gNum != null && g2Num == gNum)
                         if (match1) g1List.add(y) else if (match2) g2List.add(y)
                     }
                 }
@@ -1348,7 +1352,7 @@ object InferentialAndScaleEngine {
         val pairVars = pairs.flatMap { listOfNotNull(dataset.getVariable(it.first), dataset.getVariable(it.second)) }.distinctBy { it.name }
         val activeRows = if (isListwise && pairs.size > 1 && pairVars.isNotEmpty()) {
             dataset.activeCases().filter { r ->
-                pairVars.all { v -> val raw = r[v.name]; !v.isMissingValue(raw) && raw?.trim()?.toDoubleOrNull() != null }
+                pairVars.all { v -> val raw = r[v.name]; !v.isMissingValue(raw) && com.example.model.toLocalizedDoubleOrNull(raw) != null }
             }
         } else dataset.activeCases()
         val statsRecs = mutableListOf<PivotRecord>()
@@ -1367,8 +1371,8 @@ object InferentialAndScaleEngine {
                     EngineCancellation.checkInterrupt(rIdx++)
                     val r1 = r[v1.name]; val r2 = r[v2.name]
                     if (v1.isMissingValue(r1) || v2.isMissingValue(r2)) continue
-                    val d1 = r1?.trim()?.toDoubleOrNull() ?: continue
-                    val d2 = r2?.trim()?.toDoubleOrNull() ?: continue
+                    val d1 = com.example.model.toLocalizedDoubleOrNull(r1) ?: continue
+                    val d2 = com.example.model.toLocalizedDoubleOrNull(r2) ?: continue
                     xList.add(d1); yList.add(d2)
                 }
                 val n = xList.size
@@ -1479,7 +1483,7 @@ object InferentialAndScaleEngine {
         val depVars = dependentVars.mapNotNull { dataset.getVariable(it) }
         val activeRows = if (isListwise && depVars.size > 1) {
             dataset.activeCases().filter { r ->
-                !factorVar.isMissingValue(r[factorVar.name]) && depVars.all { dv -> val raw = r[dv.name]; !dv.isMissingValue(raw) && raw?.trim()?.toDoubleOrNull() != null }
+                !factorVar.isMissingValue(r[factorVar.name]) && depVars.all { dv -> val raw = r[dv.name]; !dv.isMissingValue(raw) && com.example.model.toLocalizedDoubleOrNull(raw) != null }
             }
         } else dataset.activeCases()
 
@@ -1501,7 +1505,7 @@ object InferentialAndScaleEngine {
                     val fRaw = r[factorVar.name]
                     val yRaw = r[dv.name]
                     if (factorVar.isMissingValue(fRaw) || dv.isMissingValue(yRaw)) continue
-                    val y = yRaw?.trim()?.toDoubleOrNull() ?: continue
+                    val y = com.example.model.toLocalizedDoubleOrNull(yRaw) ?: continue
                     val key = fRaw.orEmpty().trim()
                     grouped.getOrPut(key) { mutableListOf() }.add(y)
                 }
@@ -1677,12 +1681,13 @@ object InferentialAndScaleEngine {
                                 for (j in 0 until gCount) {
                                     if (i == j) continue
                                     val diff = means[i] - means[j]
-                                    val sePair = if (method == PostHocMethod.GAMES_HOWELL) {
+                                    val unequalVar = method == PostHocMethod.GAMES_HOWELL || method == PostHocMethod.TAMHANE_T2
+                                    val sePair = if (unequalVar) {
                                         sqrt(vars[i] / ns[i] + vars[j] / ns[j]).coerceAtLeast(1e-12)
                                     } else {
                                         sqrt(msWithin * (1.0 / ns[i] + 1.0 / ns[j])).coerceAtLeast(1e-12)
                                     }
-                                    val dfPair = if (method == PostHocMethod.GAMES_HOWELL) {
+                                    val dfPair = if (unequalVar) {
                                         val a = vars[i] / ns[i]; val b = vars[j] / ns[j]
                                         ((a + b).pow(2) / ((a * a) / (ns[i] - 1).coerceAtLeast(1) + (b * b) / (ns[j] - 1).coerceAtLeast(1))).coerceAtLeast(1.0)
                                     } else dfWithin.toDouble()
@@ -1692,6 +1697,7 @@ object InferentialAndScaleEngine {
                                     val pAdj = when (method) {
                                         PostHocMethod.LSD -> rawP
                                         PostHocMethod.BONFERRONI -> (rawP * numPairs).coerceAtMost(1.0)
+                                        PostHocMethod.TAMHANE_T2 -> (1.0 - (1.0 - rawP).pow(numPairs.coerceAtLeast(1))).coerceIn(rawP, 1.0)
                                         PostHocMethod.SCHEFFE -> {
                                             val fS = (tPair * tPair) / dfBetween
                                             ProbabilityDistributions.pValueF(fS, dfBetween.toDouble(), dfWithin.toDouble())
@@ -1709,6 +1715,7 @@ object InferentialAndScaleEngine {
                                     val star = if (pAdj < alpha) "*" else ""
                                     val mult = when (method) {
                                         PostHocMethod.BONFERRONI -> ProbabilityDistributions.tCritical(dfPair, alpha / numPairs.coerceAtLeast(1))
+                                        PostHocMethod.TAMHANE_T2 -> ProbabilityDistributions.tCritical(dfPair, 1.0 - (1.0 - alpha).pow(1.0 / numPairs.coerceAtLeast(1)))
                                         PostHocMethod.SCHEFFE -> ProbabilityDistributions.tCritical(dfPair, alpha / gCount.coerceAtLeast(2))
                                         else -> ProbabilityDistributions.tCritical(dfPair, alpha)
                                     }
@@ -1964,7 +1971,7 @@ object InferentialAndScaleEngine {
                 for (j in 0 until m) {
                     val raw = r[vars[j].name]
                     if (vars[j].isMissingValue(raw)) { ok = false; break }
-                    val d = raw?.trim()?.toDoubleOrNull()
+                    val d = com.example.model.toLocalizedDoubleOrNull(raw)
                     if (d == null) { ok = false; break }
                     tmp[j] = d
                 }
@@ -2075,7 +2082,7 @@ object InferentialAndScaleEngine {
             EngineCancellation.checkInterrupt(i)
             val raw = rows[i][name]
             if (!v.isMissingValue(raw)) {
-                raw?.trim()?.toDoubleOrNull()?.let { out[i] = it }
+                com.example.model.toLocalizedDoubleOrNull(raw)?.let { out[i] = it }
             }
         }
         return out
@@ -2156,13 +2163,13 @@ object InferentialAndScaleEngine {
                     val gRaw = row[groupVar.name]
                     val dRaw = row[dv.name]
                     if (groupVar.isMissingValue(gRaw) || dv.isMissingValue(dRaw)) continue
-                    val dVal = dRaw?.trim()?.toDoubleOrNull() ?: continue
+                    val dVal = com.example.model.toLocalizedDoubleOrNull(dRaw) ?: continue
                     val gKey = gRaw.orEmpty().trim()
                     val b = buckets.getOrPut(gKey) {
                         GroupBucket(
                             rawKey = gKey,
                             label = groupVar.formatValue(gKey, true),
-                            xCode = gKey.toDoubleOrNull()
+                            xCode = com.example.model.toLocalizedDoubleOrNull(gKey)
                         )
                     }
                     b.vals.add(dVal)

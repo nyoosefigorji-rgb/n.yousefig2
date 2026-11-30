@@ -31,13 +31,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.engine.CorrCoefficient
+import com.example.engine.LinearRegressionSaveConfig
 import com.example.engine.NonlinearPreset
 import com.example.engine.RegressionMethod
 import com.example.model.AppOptions
 import com.example.model.Dataset
 import java.util.Locale
 
-private enum class LinRegSub { NONE, STATISTICS, PLOTS, OPTIONS }
+private enum class LinRegSub { NONE, STATISTICS, PLOTS, SAVE, OPTIONS }
 
 @Composable
 fun BivariateCorrDialog(
@@ -273,7 +274,8 @@ fun LinearRegressionDialog(
         includePartPartial: Boolean,
         includeResidualPlots: Boolean,
         includeCasewiseOutliers: Boolean,
-        missingMode: String
+        missingMode: String,
+        saveConfig: LinearRegressionSaveConfig
     ) -> Unit,
     onPasteSyntax: (String) -> Unit
 ) {
@@ -298,6 +300,7 @@ fun LinearRegressionDialog(
     var missingMode by remember(options.defaultMissingPairwise) {
         mutableStateOf(if (options.defaultMissingPairwise) "PAIRWISE" else "LISTWISE")
     }
+    var saveConfig by remember { mutableStateOf(LinearRegressionSaveConfig()) }
     var activeSub by remember { mutableStateOf(LinRegSub.NONE) }
 
     val nonEmptyBlocks = blocks.filter { it.isNotEmpty() }
@@ -311,7 +314,7 @@ fun LinearRegressionDialog(
             onRun(
                 depVar!!, nonEmptyBlocks, method, showVif, showDw, showR2Change, showCi,
                 entryAlpha, removalAlpha, ciLevel, includeConstant, incDescriptives,
-                incPartPartial, incResidualPlots, incCasewise, missingMode
+                incPartPartial, incResidualPlots, incCasewise, missingMode, saveConfig
             )
         },
         onPaste = {
@@ -325,15 +328,23 @@ fun LinearRegressionDialog(
                 if (incPartPartial) add("ZPP")
                 if (showCi) add("CI(${(ciLevel * 100.0).toInt()})")
             }.joinToString(" ")
-            val originTok = if (includeConstant) "ORIGIN=NOORIGIN" else "NOORIGIN"
             val residToks = buildList {
                 if (showDw) add("DURBIN")
                 if (incCasewise) add("OUTLIERS(3)")
             }
             val residLine = if (residToks.isNotEmpty()) "\n  /RESIDUALS=${residToks.joinToString(" ")}" else ""
             val plotLine = if (incResidualPlots) "\n  /SCATTERPLOT=(*ZRESID ,*ZPRED)" else ""
+            val saveToks = buildList {
+                if (saveConfig.saveUnstdPred) add("PRED")
+                if (saveConfig.saveStdPred) add("ZPRED")
+                if (saveConfig.saveUnstdResid) add("RESID")
+                if (saveConfig.saveStdResid) add("ZRESID")
+                if (saveConfig.saveCooks) add("COOK")
+                if (saveConfig.saveLeverage) add("LEVER")
+            }
+            val saveLine = if (saveToks.isNotEmpty()) "\n  /SAVE ${saveToks.joinToString(" ")}" else ""
             onPasteSyntax(
-                "REGRESSION\n  /MISSING=$missingMode\n  /STATISTICS=$statsToks\n  /CRITERIA=PIN($entryAlpha) POUT($removalAlpha)\n  /${if (includeConstant) "ORIGIN" else "NOORIGIN"}\n  /DEPENDENT $depVar\n  $enterLines$residLine$plotLine."
+                "REGRESSION\n  /MISSING=$missingMode\n  /STATISTICS=$statsToks\n  /CRITERIA=PIN($entryAlpha) POUT($removalAlpha)\n  /${if (includeConstant) "ORIGIN" else "NOORIGIN"}\n  /DEPENDENT $depVar\n  $enterLines$residLine$plotLine$saveLine."
             )
         },
         onReset = {
@@ -345,6 +356,7 @@ fun LinearRegressionDialog(
             ciLevel = 1.0 - options.defaultAlpha
             includeConstant = true
             missingMode = if (options.defaultMissingPairwise) "PAIRWISE" else "LISTWISE"
+            saveConfig = LinearRegressionSaveConfig()
         }
     ) {
         SingleVariableSelector("Dependent:", numVars, depVar) {
@@ -406,6 +418,16 @@ fun LinearRegressionDialog(
                 onClick = { activeSub = LinRegSub.PLOTS },
                 modifier = Modifier.weight(1f),
                 testTag = "linreg_plots_btn"
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SpssSubDialogButton(
+                label = "Save...",
+                badge = if (saveConfig.anySelected) "On" else null,
+                onClick = { activeSub = LinRegSub.SAVE },
+                modifier = Modifier.weight(1f),
+                testTag = "linreg_save_btn"
             )
             SpssSubDialogButton(
                 label = "Options...",
@@ -500,6 +522,29 @@ fun LinearRegressionDialog(
                 }
             }
         }
+        LinRegSub.SAVE -> {
+            var draft by remember(saveConfig) { mutableStateOf(saveConfig) }
+            SpssSubDialog(
+                title = "Linear Regression: Save",
+                onDismiss = { activeSub = LinRegSub.NONE },
+                onContinue = {
+                    saveConfig = draft
+                    activeSub = LinRegSub.NONE
+                }
+            ) {
+                Text("Predicted Values", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                DialogCheckboxRow("Unstandardized (PRE_1)", draft.saveUnstdPred) { draft = draft.copy(saveUnstdPred = it) }
+                DialogCheckboxRow("Standardized (ZPR_1)", draft.saveStdPred) { draft = draft.copy(saveStdPred = it) }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Residuals", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                DialogCheckboxRow("Unstandardized (RES_1)", draft.saveUnstdResid) { draft = draft.copy(saveUnstdResid = it) }
+                DialogCheckboxRow("Standardized (ZRE_1)", draft.saveStdResid) { draft = draft.copy(saveStdResid = it) }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Distances & Influence", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                DialogCheckboxRow("Cook's Distance (COO_1)", draft.saveCooks) { draft = draft.copy(saveCooks = it) }
+                DialogCheckboxRow("Leverage values (LEV_1)", draft.saveLeverage) { draft = draft.copy(saveLeverage = it) }
+            }
+        }
         LinRegSub.NONE -> {}
     }
 }
@@ -509,7 +554,8 @@ fun MediationSobelDialog(
     dataset: Dataset,
     options: AppOptions,
     onDismiss: () -> Unit,
-    onRun: (String, String, String, Double) -> Unit
+    onRun: (String, String, String, Double) -> Unit,
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
     var xVar by remember { mutableStateOf<String?>(null) }
@@ -525,6 +571,11 @@ fun MediationSobelDialog(
         onDismiss = onDismiss,
         okEnabled = xVar != null && mVar != null && yVar != null && setOf(xVar, mVar, yVar).size == 3,
         onOk = { onRun(xVar!!, mVar!!, yVar!!, ciLevel) },
+        onPaste = {
+            onPasteSyntax(
+                "* Mediation & Path Analysis (Baron-Kenny / Sobel, ${(ciLevel * 100.0).toInt()}% CI).\nREGRESSION /DEPENDENT $mVar /METHOD=ENTER $xVar.\nREGRESSION /DEPENDENT $yVar /METHOD=ENTER $xVar $mVar."
+            )
+        },
         onReset = { xVar = null; mVar = null; yVar = null; slot = 0; ciLevel = 1.0 - options.defaultAlpha }
     ) {
         Text("Model: X (Predictor) → M (Mediator) → Y (Outcome)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
@@ -587,7 +638,8 @@ fun NonlinearRegressionDialog(
     dataset: Dataset,
     options: AppOptions,
     onDismiss: () -> Unit,
-    onRun: (String, String, NonlinearPreset, DoubleArray, Double) -> Unit
+    onRun: (String, String, NonlinearPreset, DoubleArray, Double) -> Unit,
+    onPasteSyntax: (String) -> Unit = {}
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
     var depVar by remember { mutableStateOf<String?>(null) }
@@ -611,6 +663,11 @@ fun NonlinearRegressionDialog(
                 com.example.model.toLocalizedDoubleOrNull(b3Str) ?: 1.0
             )
             onRun(depVar!!, indepVar!!, preset, init, ciLevel)
+        },
+        onPaste = {
+            val expr = preset.formula.replace("x", indepVar ?: "x")
+            val params = if (preset.paramNames.size >= 3) "b1=$b1Str b2=$b2Str b3=$b3Str" else "b1=$b1Str b2=$b2Str"
+            onPasteSyntax("MODEL PROGRAM $params.\nCOMPUTE PRED_ = $expr.\nNLR $depVar /PRED=PRED_.")
         },
         onReset = {
             depVar = null; indepVar = null; preset = NonlinearPreset.EXPONENTIAL

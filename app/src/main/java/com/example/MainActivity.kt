@@ -374,6 +374,11 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                                     onSaveAsData = { viewModel.openDialog(ActiveDialog.SaveDataAs) },
                                     onUndo = { viewModel.undo() },
                                     onRedo = { viewModel.redo() },
+                                    onCutCell = { viewModel.cutSelectedCell() },
+                                    onCopyCell = { viewModel.copySelectedCell() },
+                                    onPasteCell = { viewModel.pasteToSelectedCell() },
+                                    onDeleteSelectedCase = { viewModel.deleteSelectedCase() },
+                                    onDeleteSelectedVariable = { viewModel.deleteSelectedVariable() },
                                     onInsertCase = { viewModel.addNewCase() },
                                     onInsertVariable = { viewModel.insertNewVariable() },
                                     onCopyOutput = { viewModel.copyOutputToClipboard(context) },
@@ -617,7 +622,8 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                 ActiveDialog.DefineDates -> DefineDatesDialog(
                     dataset = state.dataset,
                     onDismiss = { viewModel.closeDialog() },
-                    onGenerateDateVar = { def, vals -> viewModel.applyDefineDates(def, vals) }
+                    onGenerateDateVar = { def, vals -> viewModel.applyDefineDates(def, vals) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.ComputeVariable -> ComputeVariableDialog(
                     dataset = state.dataset,
@@ -641,7 +647,8 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     onDismiss = { viewModel.closeDialog() },
                     onApplyBinning = { src, newName, newLbl, cuts, upper, lbls ->
                         viewModel.applyVisualBinning(src, newName, newLbl, cuts, upper, lbls)
-                    }
+                    },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.DateTimeWizard -> DateTimeWizardDialog(
                     dataset = state.dataset,
@@ -651,7 +658,8 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     },
                     onAddDuration = { dv, durV, durC, unit, sub, res, lbl ->
                         viewModel.applyDateAddDuration(dv, durV, durC, unit, sub, res, lbl)
-                    }
+                    },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.AggregateData -> AggregateDataDialog(
                     dataset = state.dataset,
@@ -996,9 +1004,9 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { dv, blks, meth, vif, dw, r2c, ci, pin, pout, cil, cst, desc, part, rplt, out, miss ->
+                    onRun = { dv, blks, meth, vif, dw, r2c, ci, pin, pout, cil, cst, desc, part, rplt, out, miss, saveCfg ->
                         viewModel.runLinearRegression(
-                            dv, blks, meth, vif, dw, r2c, ci, pin, pout, cil, cst, desc, part, rplt, out, miss
+                            dv, blks, meth, vif, dw, r2c, ci, pin, pout, cil, cst, desc, part, rplt, out, miss, saveCfg
                         )
                     },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
@@ -1027,13 +1035,15 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { x, m, y, ci -> viewModel.runMediationSobel(x, m, y, ci) }
+                    onRun = { x, m, y, ci -> viewModel.runMediationSobel(x, m, y, ci) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.NonlinearRegression -> NonlinearRegressionDialog(
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { dv, iv, pre, initP, ci -> viewModel.runNonlinearRegression(dv, iv, pre, initP, ci) }
+                    onRun = { dv, iv, pre, initP, ci -> viewModel.runNonlinearRegression(dv, iv, pre, initP, ci) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.KMeansCluster -> KMeansClusterDialog(
                     dataset = state.dataset,
@@ -1130,8 +1140,20 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                 )
                 ActiveDialog.MultipleResponse -> MultipleResponseDialog(
                     dataset = state.dataset,
+                    crosstabsMode = false,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { setN, vars, dich, cnt, minC, maxC -> viewModel.runMultipleResponse(setN, vars, dich, cnt, minC, maxC) }
+                    onRun = { setN, vars, dich, cnt, minC, maxC -> viewModel.runMultipleResponse(setN, vars, dich, cnt, minC, maxC) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
+                )
+                ActiveDialog.MultipleResponseCrosstabs -> MultipleResponseDialog(
+                    dataset = state.dataset,
+                    crosstabsMode = true,
+                    onDismiss = { viewModel.closeDialog() },
+                    onRun = { setN, vars, dich, cnt, minC, maxC -> viewModel.runMultipleResponse(setN, vars, dich, cnt, minC, maxC) },
+                    onRunCrosstabs = { setN, vars, dich, cnt, minC, maxC, grp ->
+                        viewModel.runMultipleResponseCrosstabs(setN, vars, dich, cnt, minC, maxC, grp)
+                    },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.KaplanMeier -> KaplanMeierDialog(
                     dataset = state.dataset,
@@ -1151,33 +1173,39 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                 ActiveDialog.DuplicateCases -> DuplicateCasesDialog(
                     dataset = state.dataset,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { mv, ind, seq, last -> viewModel.runDuplicateCases(mv, ind, seq, last) }
+                    onRun = { mv, ind, seq, last -> viewModel.runDuplicateCases(mv, ind, seq, last) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.UnusualCases -> UnusualCasesDialog(
                     dataset = state.dataset,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { vars, peers -> viewModel.runUnusualCases(vars, peers) }
+                    onRun = { vars, peers -> viewModel.runUnusualCases(vars, peers) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.SortVariables -> SortVariablesDialog(
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { crit, asc -> viewModel.applySortVariables(crit, asc) }
+                    onRun = { crit, asc -> viewModel.applySortVariables(crit, asc) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.Transpose -> TransposeDialog(
                     dataset = state.dataset,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { vars, nv -> viewModel.applyTranspose(vars, nv) }
+                    onRun = { vars, nv -> viewModel.applyTranspose(vars, nv) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.CopyDataset -> CopyDatasetDialog(
                     currentName = state.dataset.name,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { name -> viewModel.applyCopyDataset(name) }
+                    onRun = { name -> viewModel.applyCopyDataset(name) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.MergeFiles -> MergeFilesDialog(
                     activeDataset = state.dataset,
                     otherSummaries = state.savedDatasetSummaries.filterNot { it.id == state.dataset.id },
                     onLoadDataset = { viewModel.loadDatasetForMerge(it) },
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { other, addC, keyV -> viewModel.applyMergeFiles(other, addC, keyV) }
+                    onRun = { other, addC, keyV -> viewModel.applyMergeFiles(other, addC, keyV) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.SampleSizeCalc -> SampleSizeCalculatorDialog(
                     onDismiss = { viewModel.closeDialog() },

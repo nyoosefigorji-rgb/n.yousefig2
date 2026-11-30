@@ -215,7 +215,7 @@ object NonparametricAndSurvivalEngine {
                 g1Label = "<= ${fmt2(cutPoint)}"
                 g2Label = "> ${fmt2(cutPoint)}"
                 validRaw.forEach { s ->
-                    val d = s.toDoubleOrNull() ?: return@forEach
+                    val d = com.example.model.toLocalizedDoubleOrNull(s) ?: return@forEach
                     if (d <= cutPoint) n1++ else n2++
                 }
             } else {
@@ -514,7 +514,7 @@ object NonparametricAndSurvivalEngine {
                 val gv = r[gVar.name]?.trim().orEmpty()
                 val raw = r[tv.name]
                 if (gVar.isMissingValue(gv) || tv.isMissingValue(raw)) continue
-                val d = raw?.trim()?.toDoubleOrNull() ?: continue
+                val d = com.example.model.toLocalizedDoubleOrNull(raw) ?: continue
                 if (matchesGroup(gv, group1Val)) list1.add(d)
                 else if (matchesGroup(gv, group2Val)) list2.add(d)
             }
@@ -717,9 +717,9 @@ object NonparametricAndSurvivalEngine {
                 val gv = r[gVar.name]?.trim().orEmpty()
                 val raw = r[tv.name]
                 if (gVar.isMissingValue(gv) || tv.isMissingValue(raw)) continue
-                val y = raw?.trim()?.toDoubleOrNull() ?: continue
+                val y = com.example.model.toLocalizedDoubleOrNull(raw) ?: continue
                 if (minGroup != null && maxGroup != null) {
-                    val gNum = gv.toDoubleOrNull() ?: continue
+                    val gNum = com.example.model.toLocalizedDoubleOrNull(gv) ?: continue
                     if (gNum < minGroup || gNum > maxGroup) continue
                 }
                 grouped.getOrPut(gv) { mutableListOf() }.add(y)
@@ -968,8 +968,8 @@ object NonparametricAndSurvivalEngine {
                 EngineCancellation.checkInterrupt(rIdx++)
                 val r1 = r[v1.name]; val r2 = r[v2.name]
                 if (v1.isMissingValue(r1) || v2.isMissingValue(r2)) continue
-                val d1 = r1?.trim()?.toDoubleOrNull() ?: continue
-                val d2 = r2?.trim()?.toDoubleOrNull() ?: continue
+                val d1 = com.example.model.toLocalizedDoubleOrNull(r1) ?: continue
+                val d2 = com.example.model.toLocalizedDoubleOrNull(r2) ?: continue
                 rawPairs.add(d1 to d2)
                 signDiffs.add(d2 - d1)
                 if (abs(d2 - d1) > 1e-12) diffs.add(d2 - d1)
@@ -1106,7 +1106,7 @@ object NonparametricAndSurvivalEngine {
             var ok = true
             for (j in 0 until k) {
                 val raw = r[vars[j].name]
-                val d = if (vars[j].isMissingValue(raw)) null else raw?.trim()?.toDoubleOrNull()
+                val d = if (vars[j].isMissingValue(raw)) null else com.example.model.toLocalizedDoubleOrNull(raw)
                 if (d == null) { ok = false; break }
                 vec[j] = d
             }
@@ -1286,14 +1286,14 @@ object NonparametricAndSurvivalEngine {
         val cleanName = setName.ifBlank { "\$multset" }
 
         if (dichotomiesMode) {
-            val countedNum = countedValue.trim().toDoubleOrNull()
+            val countedNum = com.example.model.toLocalizedDoubleOrNull(countedValue)
             for (r in rows) {
                 var caseHadResponse = false
                 vars.forEach { v ->
                     val raw = r[v.name]
                     if (!v.isMissingValue(raw)) {
                         val trimmed = raw.orEmpty().trim()
-                        val matches = if (countedNum != null) trimmed.toDoubleOrNull() == countedNum else trimmed == countedValue.trim()
+                        val matches = if (countedNum != null) com.example.model.toLocalizedDoubleOrNull(trimmed) == countedNum else trimmed == countedValue.trim()
                         if (matches) {
                             val key = v.label.ifBlank { v.name }
                             counts[key] = (counts[key] ?: 0) + 1
@@ -1310,9 +1310,9 @@ object NonparametricAndSurvivalEngine {
                 vars.forEach { v ->
                     val raw = r[v.name]
                     if (!v.isMissingValue(raw)) {
-                        val d = raw?.trim()?.toDoubleOrNull()
+                        val d = com.example.model.toLocalizedDoubleOrNull(raw)
                         if (d != null && d in catMin..catMax) {
-                            val key = v.formatValue(raw.trim(), true)
+                            val key = v.formatValue(raw?.trim(), true)
                             counts[key] = (counts[key] ?: 0) + 1
                             totalResponses++
                             caseHadResponse = true
@@ -1383,6 +1383,145 @@ object NonparametricAndSurvivalEngine {
         return OutputSection(title = "Multiple Response Frequencies", nodes = nodes)
     }
 
+    /** 9b. Multiple Response Crosstabs (Set * Grouping Variable) */
+    fun runMultipleResponseCrosstabs(
+        dataset: Dataset,
+        setName: String,
+        varNames: List<String>,
+        dichotomiesMode: Boolean,
+        countedValue: String = "1",
+        catMin: Double = 1.0,
+        catMax: Double = 10.0,
+        groupVarName: String,
+        options: AppOptions,
+        syntaxUsed: String
+    ): OutputSection {
+        val look = PredefinedTableLooks.byId(options.defaultTableLookId)
+        val vars = varNames.mapNotNull { dataset.getVariable(it) }
+        val groupVar = dataset.getVariable(groupVarName)
+        val rows = dataset.activeCases()
+        if (vars.isEmpty() || groupVar == null) {
+            return OutputSection(title = "Multiple Response Crosstabs", nodes = listOf(OutputNode.TextNode(title = "Error", body = "Select at least 1 set variable and 1 grouping variable.")))
+        }
+        val cleanName = setName.ifBlank { "\$multset" }
+        val groupHdr = groupVar.displayHeader(options.outputVarDisplay)
+        val countedNum = com.example.model.toLocalizedDoubleOrNull(countedValue)
+
+        val jointCounts = HashMap<Pair<String, String>, Int>()
+        val rowTotals = linkedMapOf<String, Int>()
+        val colTotals = linkedMapOf<String, Int>()
+        var validCases = 0
+
+        for (rIdx in rows.indices) {
+            EngineCancellation.checkInterrupt(rIdx)
+            val r = rows[rIdx]
+            val gRaw = r[groupVar.name]
+            if (groupVar.isMissingValue(gRaw)) continue
+            val gKey = gRaw.orEmpty().trim()
+            if (gKey.isEmpty()) continue
+            val gLabel = groupVar.formatValue(gKey, true)
+
+            val hitCats = mutableListOf<String>()
+            vars.forEach { v ->
+                val raw = r[v.name]
+                if (!v.isMissingValue(raw)) {
+                    if (dichotomiesMode) {
+                        val trimmed = raw.orEmpty().trim()
+                        val matches = if (countedNum != null) com.example.model.toLocalizedDoubleOrNull(trimmed) == countedNum else trimmed == countedValue.trim()
+                        if (matches) hitCats.add(v.label.ifBlank { v.name })
+                    } else {
+                        val d = com.example.model.toLocalizedDoubleOrNull(raw)
+                        if (d != null && d in catMin..catMax) {
+                            hitCats.add(v.formatValue(raw.orEmpty().trim(), true))
+                        }
+                    }
+                }
+            }
+            if (hitCats.isNotEmpty()) {
+                validCases++
+                colTotals[gLabel] = (colTotals[gLabel] ?: 0) + 1
+                for (cat in hitCats) {
+                    rowTotals[cat] = (rowTotals[cat] ?: 0) + 1
+                    jointCounts[cat to gLabel] = (jointCounts[cat to gLabel] ?: 0) + 1
+                }
+            }
+        }
+
+        val colKeys = colTotals.keys.toList()
+        val rowKeys = rowTotals.entries.sortedByDescending { it.value }.map { it.key }
+        val totalResponses = jointCounts.values.sum()
+        val missingCases = rows.size - validCases
+        val summaryRecs = listOf(
+            PivotRecord(mapOf("Set" to "$cleanName * $groupHdr"), mapOf(
+                "Valid N" to validCases.toString(),
+                "Valid %" to "${fmt1(if (rows.isNotEmpty()) validCases * 100.0 / rows.size else 0.0)}%",
+                "Missing N" to missingCases.toString(),
+                "Total N" to rows.size.toString()
+            ))
+        )
+
+        val crossRecs = mutableListOf<PivotRecord>()
+        fun emitStat(rLbl: String, cLbl: String, stat: String, valStr: String, totalRow: Boolean = false) {
+            crossRecs.add(
+                PivotRecord(
+                    dimensions = mapOf(cleanName to rLbl, groupHdr to cLbl, "Statistics" to stat),
+                    metrics = mapOf("Value" to valStr),
+                    isTotalRow = totalRow
+                )
+            )
+        }
+        for (cat in rowKeys) {
+            val rTot = rowTotals[cat] ?: 0
+            for (gLbl in colKeys) {
+                val obs = jointCounts[cat to gLbl] ?: 0
+                val cTot = colTotals[gLbl] ?: 0
+                emitStat(cat, gLbl, "Count", obs.toString())
+                emitStat(cat, gLbl, "% within $cleanName", "${fmt1(if (rTot > 0) obs * 100.0 / rTot else 0.0)}%")
+                emitStat(cat, gLbl, "% within $groupHdr", "${fmt1(if (cTot > 0) obs * 100.0 / cTot else 0.0)}%")
+                emitStat(cat, gLbl, "% of Total", "${fmt1(if (validCases > 0) obs * 100.0 / validCases else 0.0)}%")
+            }
+            emitStat(cat, "Total", "Count", rTot.toString(), true)
+            emitStat(cat, "Total", "% of Total", "${fmt1(if (validCases > 0) rTot * 100.0 / validCases else 0.0)}%", true)
+        }
+        for (gLbl in colKeys) {
+            val cCases = colTotals[gLbl] ?: 0
+            emitStat("Total", gLbl, "Count", cCases.toString(), true)
+            emitStat("Total", gLbl, "% of Total", "${fmt1(if (validCases > 0) cCases * 100.0 / validCases else 0.0)}%", true)
+        }
+        emitStat("Total", "Total", "Count", validCases.toString(), true)
+        emitStat("Total", "Total", "% of Total", "100.0%", true)
+
+        val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Multiple Response — Crosstabs"))
+        if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
+        nodes.add(
+            OutputNode.PivotTableNode(
+                label = "Case Summary",
+                title = "Case Summary",
+                allDimensions = listOf("Set"),
+                rowDimensions = listOf("Set"),
+                colDimensions = emptyList(),
+                metricColumns = listOf("Valid N", "Valid %", "Missing N", "Total N"),
+                records = summaryRecs,
+                tableLookStyle = look
+            )
+        )
+        nodes.add(
+            OutputNode.PivotTableNode(
+                label = "$cleanName * $groupHdr Crosstabulation",
+                title = "$cleanName * $groupHdr Crosstabulation",
+                footnote = "Percentages and totals are based on respondents (Valid N=$validCases; Total Responses=$totalResponses).",
+                allDimensions = listOf(cleanName, groupHdr, "Statistics"),
+                rowDimensions = listOf(cleanName, "Statistics"),
+                colDimensions = listOf(groupHdr),
+                metricColumns = listOf("Value"),
+                records = crossRecs,
+                tableLookStyle = look
+            )
+        )
+        MemoryResourceGuard.releaseAfterProcedure()
+        return OutputSection(title = "Multiple Response Crosstabs", nodes = nodes)
+    }
+
     /** 10. Kaplan-Meier Survival Analysis (+ Log-Rank, Breslow, Tarone-Ware & Step Curve) */
     fun runKaplanMeier(
         dataset: Dataset,
@@ -1408,7 +1547,7 @@ object NonparametricAndSurvivalEngine {
             return OutputSection(title = "Kaplan-Meier", nodes = listOf(OutputNode.TextNode(title = "Error", body = "Time or Status variable missing.")))
         }
         val fVar = factorVarName?.let { dataset.getVariable(it) }
-        val eventNum = eventValue.trim().toDoubleOrNull()
+        val eventNum = com.example.model.toLocalizedDoubleOrNull(eventValue)
 
         data class SurvObs(val time: Double, val event: Boolean, val factor: String)
         val obsByFactor = linkedMapOf<String, MutableList<SurvObs>>()
@@ -1417,10 +1556,10 @@ object NonparametricAndSurvivalEngine {
             val tRaw = r[tVar.name]
             val sRaw = r[sVar.name]
             if (tVar.isMissingValue(tRaw) || sVar.isMissingValue(sRaw)) continue
-            val time = tRaw?.trim()?.toDoubleOrNull() ?: continue
+            val time = com.example.model.toLocalizedDoubleOrNull(tRaw) ?: continue
             if (time < 0.0) continue
             val sTrim = sRaw.orEmpty().trim()
-            val isEvent = if (eventNum != null) sTrim.toDoubleOrNull() == eventNum else sTrim == eventValue.trim()
+            val isEvent = if (eventNum != null) com.example.model.toLocalizedDoubleOrNull(sTrim) == eventNum else sTrim == eventValue.trim()
             val facKey = if (fVar != null) {
                 val fRaw = r[fVar.name]
                 if (fVar.isMissingValue(fRaw)) continue
@@ -1672,7 +1811,7 @@ object NonparametricAndSurvivalEngine {
         for (r in rows) {
             val raw = r[v.name]
             if (v.isMissingValue(raw)) continue
-            raw?.trim()?.toDoubleOrNull()?.let { list.add(it) }
+            com.example.model.toLocalizedDoubleOrNull(raw)?.let { list.add(it) }
         }
         return list
     }

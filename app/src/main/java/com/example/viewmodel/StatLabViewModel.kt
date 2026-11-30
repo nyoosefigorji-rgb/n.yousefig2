@@ -38,6 +38,7 @@ import com.example.engine.FrequenciesStatsConfig
 import com.example.engine.HierarchicalDistance
 import com.example.engine.HierarchicalLinkage
 import com.example.engine.InferentialAndScaleEngine
+import com.example.engine.LinearRegressionSaveConfig
 import com.example.engine.LogisticMethod
 import com.example.engine.MemoryResourceGuard
 import com.example.engine.MissingReplaceMethod
@@ -168,6 +169,7 @@ sealed interface ActiveDialog {
     data object Np2Rel : ActiveDialog
     data object NpKRel : ActiveDialog
     data object MultipleResponse : ActiveDialog
+    data object MultipleResponseCrosstabs : ActiveDialog
     data object KaplanMeier : ActiveDialog
     data object LifeTables : ActiveDialog
     data object CoxRegression : ActiveDialog
@@ -305,7 +307,8 @@ data class StatLabUiState(
     val showStartupRecentPrompt: Boolean = false,
     val openFileMenuSignal: Int = 0,
     val gridScrollNonce: Long = 0L,
-    val editSelectedCellNonce: Long = 0L
+    val editSelectedCellNonce: Long = 0L,
+    val cellClipboard: String? = null
 ) {
     companion object {
         val DEFAULT_SYNTAX = """
@@ -739,6 +742,7 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
             ActiveDialog.Np2Rel -> DialogProcedure.NONPARAM_2REL
             ActiveDialog.NpKRel -> DialogProcedure.NONPARAM_KREL
             ActiveDialog.MultipleResponse -> DialogProcedure.MULTIPLE_RESPONSE
+            ActiveDialog.MultipleResponseCrosstabs -> DialogProcedure.MULTIPLE_RESPONSE_CROSSTABS
             ActiveDialog.KaplanMeier -> DialogProcedure.KAPLAN_MEIER
             ActiveDialog.LifeTables -> DialogProcedure.LIFE_TABLES
             ActiveDialog.CoxRegression -> DialogProcedure.COX_REGRESSION
@@ -825,6 +829,7 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
             DialogProcedure.NONPARAM_2REL -> ActiveDialog.Np2Rel
             DialogProcedure.NONPARAM_KREL -> ActiveDialog.NpKRel
             DialogProcedure.MULTIPLE_RESPONSE -> ActiveDialog.MultipleResponse
+            DialogProcedure.MULTIPLE_RESPONSE_CROSSTABS -> ActiveDialog.MultipleResponseCrosstabs
             DialogProcedure.KAPLAN_MEIER -> ActiveDialog.KaplanMeier
             DialogProcedure.LIFE_TABLES -> ActiveDialog.LifeTables
             DialogProcedure.COX_REGRESSION -> ActiveDialog.CoxRegression
@@ -1678,6 +1683,114 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun copySelectedCell() {
+        val st = _uiState.value
+        val ds = st.dataset
+        if (st.dataEditorTab != DataEditorTab.DATA_VIEW) return
+        val row = st.selectedRow
+        val col = st.selectedCol
+        if (row !in ds.cases.indices || col !in ds.variables.indices) return
+        val varName = ds.variables[col].name
+        val value = ds.cases[row][varName].orEmpty()
+        runCatching {
+            val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("StatLab Cell", value))
+        }
+        _uiState.update { it.copy(cellClipboard = value, statusMessage = "Copied $varName[${row + 1}]") }
+    }
+
+    fun cutSelectedCell() {
+        val st = _uiState.value
+        val ds = st.dataset
+        if (st.dataEditorTab != DataEditorTab.DATA_VIEW) return
+        val row = st.selectedRow
+        val col = st.selectedCol
+        if (row !in ds.cases.indices || col !in ds.variables.indices) return
+        val varName = ds.variables[col].name
+        val value = ds.cases[row][varName].orEmpty()
+        runCatching {
+            val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("StatLab Cell", value))
+        }
+        _uiState.update { it.copy(cellClipboard = value) }
+        updateDataCell(row, varName, "")
+        _uiState.update { it.copy(statusMessage = "Cut $varName[${row + 1}]") }
+    }
+
+    fun pasteToSelectedCell() {
+        val st = _uiState.value
+        val ds = st.dataset
+        if (st.dataEditorTab != DataEditorTab.DATA_VIEW) return
+        val row = st.selectedRow
+        val col = st.selectedCol
+        if (row !in ds.cases.indices || col !in ds.variables.indices) return
+        val clipText = st.cellClipboard ?: runCatching {
+            val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.primaryClip?.getItemAt(0)?.coerceToText(getApplication())?.toString()
+        }.getOrNull() ?: return
+        val varName = ds.variables[col].name
+        updateDataCell(row, varName, clipText)
+    }
+
+    fun deleteSelectedCase() {
+        val st = _uiState.value
+        val ds = st.dataset
+        if (ds.cases.isEmpty()) return
+        val row = st.selectedRow.coerceIn(0, ds.cases.lastIndex)
+        val newCases = ArrayList<Map<String, String>>(ds.cases.size - 1).apply {
+            for (i in ds.cases.indices) {
+                if (i != row) add(ds.cases[i])
+            }
+        }
+        val oldFlags = ds.activeFilterFlags
+        val newFlags = if (oldFlags is CompactFilterFlags && oldFlags.isAllTrue()) {
+            CompactFilterFlags.allTrue(newCases.size)
+        } else {
+            val list = ArrayList<Boolean>(newCases.size)
+            for (i in ds.cases.indices) {
+                if (i != row) list.add(oldFlags.getOrElse(i) { true })
+            }
+            CompactFilterFlags.fromFlags(list)
+        }
+        ds.releaseColumnCaches()
+        val nextRow = row.coerceAtMost((newCases.size - 1).coerceAtLeast(0))
+        updateDataset(ds.copy(cases = newCases, activeFilterFlags = newFlags), "Deleted case #${row + 1}")
+        _uiState.update { it.copy(selectedRow = nextRow) }
+    }
+
+    fun deleteSelectedVariable() {
+        val st = _uiState.value
+        val ds = st.dataset
+        if (ds.variables.size <= 1) return
+        val targetIdx = if (st.dataEditorTab == DataEditorTab.VARIABLE_VIEW) {
+            st.selectedRow.coerceIn(0, ds.variables.lastIndex)
+        } else {
+            st.selectedCol.coerceIn(0, ds.variables.lastIndex)
+        }
+        val removedVar = ds.variables[targetIdx]
+        val newVars = ds.variables.filterIndexed { i, _ -> i != targetIdx }
+        val newVarNames = newVars.map { it.name }
+        val newIndex = CompactRowMap.buildIndex(newVarNames)
+        val newCases = ArrayList<Map<String, String>>(ds.cases.size)
+        for (row in ds.cases) {
+            val vals = Array(newVarNames.size) { i -> row[newVarNames[i]].orEmpty() }
+            newCases.add(CompactRowMap(newIndex, vals))
+        }
+        ds.releaseColumnCaches()
+        val nextWeight = if (ds.weightVariable?.equals(removedVar.name, true) == true) null else ds.weightVariable
+        val nextSelRow = if (st.dataEditorTab == DataEditorTab.VARIABLE_VIEW) {
+            targetIdx.coerceAtMost((newVars.size - 1).coerceAtLeast(0))
+        } else st.selectedRow
+        val nextSelCol = if (st.dataEditorTab == DataEditorTab.DATA_VIEW) {
+            targetIdx.coerceAtMost((newVars.size - 1).coerceAtLeast(0))
+        } else st.selectedCol
+        updateDataset(
+            ds.copy(variables = newVars, cases = newCases, weightVariable = nextWeight),
+            "Deleted variable ${removedVar.name}"
+        )
+        _uiState.update { it.copy(selectedRow = nextSelRow, selectedCol = nextSelCol) }
+    }
+
     fun addNewCase() {
         val ds = _uiState.value.dataset
         val varNames = ds.variables.map { it.name }
@@ -1805,15 +1918,28 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
             if (statsConfig.maximum) add("MAXIMUM")
             if (statsConfig.sum) add("SUM")
             if (statsConfig.range) add("RANGE")
+            if (statsConfig.seMean) add("SEMEAN")
+            if (statsConfig.skewness) add("SKEWNESS")
+            if (statsConfig.kurtosis) add("KURTOSIS")
+            if (statsConfig.quartiles) add("QUARTILES")
         }
         if (statsTokens.isNotEmpty()) append("\n  /STATISTICS=${statsTokens.joinToString(" ")}")
+        if (statsConfig.customPercentiles.isNotEmpty()) {
+            append("\n  /PERCENTILES=${statsConfig.customPercentiles.joinToString(" ")}")
+        }
         when (chartConfig.type) {
             com.example.engine.FrequenciesChartType.BAR -> append("\n  /BARCHART ${if (chartConfig.usePercentages) "PERCENT" else "FREQ"}")
             com.example.engine.FrequenciesChartType.PIE -> append("\n  /PIECHART ${if (chartConfig.usePercentages) "PERCENT" else "FREQ"}")
             com.example.engine.FrequenciesChartType.HISTOGRAM -> append("\n  /HISTOGRAM${if (chartConfig.showNormalCurve) " NORMAL" else ""}")
             else -> {}
         }
-        append("\n  /ORDER=ANALYSIS.")
+        val orderTok = when (statsConfig.sortOrder) {
+            com.example.engine.FreqSortOrder.ASC_VALUE -> "AVALUE"
+            com.example.engine.FreqSortOrder.DESC_VALUE -> "DVALUE"
+            com.example.engine.FreqSortOrder.ASC_COUNT -> "AFREQ"
+            com.example.engine.FreqSortOrder.DESC_COUNT -> "DFREQ"
+        }
+        append("\n  /ORDER=$orderTok.")
     }
 
     fun runDescriptives(varNames: List<String>) {
@@ -1876,10 +2002,27 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
             if (cells.rowPercent) add("ROW")
             if (cells.colPercent) add("COLUMN")
             if (cells.totalPercent) add("TOTAL")
+            if (cells.residualsUnstd) add("RESID")
+            if (cells.residualsStd) add("SRESID")
+            if (cells.residualsAdjStd) add("ASRESID")
+            if (cells.compareColProps) add("BPROP")
         }.ifEmpty { listOf("COUNT") }
+        val statTokens = buildList {
+            if (cells.includeChiSquare) add("CHISQ")
+            if (cells.includePhiCramer) add("PHI")
+            if (cells.includeContingency) add("CC")
+            if (cells.includeKappa) add("KAPPA")
+            if (cells.includeRisk) add("RISK")
+            if (cells.includeGamma) add("GAMMA")
+            if (cells.includeSomersD) add("SOMERSD")
+            if (cells.includeKendallTauB) add("BTAU")
+            if (cells.includeKendallTauC) add("CTAU")
+            if (cells.includeSpearman) add("CORR")
+            if (cells.includeEta) add("ETA")
+        }
         return buildString {
             append("CROSSTABS\n  /TABLES=$tbl\n  /FORMAT=AVALUE TABLES\n  /CELLS=${cellTokens.joinToString(" ")}")
-            if (cells.includeChiSquare) append("\n  /STATISTICS=CHISQ")
+            if (statTokens.isNotEmpty()) append("\n  /STATISTICS=${statTokens.joinToString(" ")}")
             append(".")
         }
     }
@@ -2569,13 +2712,26 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         includePartPartial: Boolean = false,
         includeResidualPlots: Boolean = false,
         includeCasewiseOutliers: Boolean = false,
-        missingMode: String? = null
+        missingMode: String? = null,
+        saveConfig: LinearRegressionSaveConfig = LinearRegressionSaveConfig()
     ) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Fitting Linear Regression...") {
-            val syn = "REGRESSION /DEPENDENT $depVar /METHOD=${method.name} ${blocks.flatten().joinToString(" ")}."
-            val sec = runInterruptible(computeDispatcher) {
-                MultivariateAndRegressionEngine.runLinearRegression(
+            val saveTokens = buildList {
+                if (saveConfig.saveUnstdPred) add("PRED")
+                if (saveConfig.saveStdPred) add("ZPRED")
+                if (saveConfig.saveUnstdResid) add("RESID")
+                if (saveConfig.saveStdResid) add("ZRESID")
+                if (saveConfig.saveCooks) add("COOK")
+                if (saveConfig.saveLeverage) add("LEVER")
+            }
+            val syn = buildString {
+                append("REGRESSION /DEPENDENT $depVar /METHOD=${method.name} ${blocks.flatten().joinToString(" ")}")
+                if (saveTokens.isNotEmpty()) append("\n  /SAVE ${saveTokens.joinToString(" ")}")
+                append(".")
+            }
+            val res = runInterruptible(computeDispatcher) {
+                MultivariateAndRegressionEngine.runLinearRegressionWithSave(
                     dataset = ds,
                     depVarName = depVar,
                     blocks = blocks,
@@ -2593,11 +2749,13 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
                     includeResidualPlots = includeResidualPlots,
                     includeCasewiseOutliers = includeCasewiseOutliers,
                     missingMode = missingMode,
+                    saveConfig = saveConfig,
                     options = opts,
                     syntaxUsed = syn
                 )
             }
-            appendOutputSection(sec, "Linear Regression completed")
+            res.updatedDataset?.let { updateDataset(it, "Saved regression variables") }
+            appendOutputSection(res.section, "Linear Regression completed")
         }
     }
 
@@ -3017,6 +3175,25 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
                 NonparametricAndSurvivalEngine.runMultipleResponse(ds, setName, vars, dichMode, countedVal, catMin, catMax, opts, syn)
             }
             appendOutputSection(sec, "Multiple Response completed")
+        }
+    }
+
+    fun runMultipleResponseCrosstabs(
+        setName: String,
+        vars: List<String>,
+        dichMode: Boolean,
+        countedVal: String,
+        catMin: Double,
+        catMax: Double,
+        groupVar: String
+    ) {
+        val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
+        runBusyWork("Running Multiple Response Crosstabs...") {
+            val syn = "MULT RESPONSE GROUPS=$setName (${vars.joinToString(" ")}) /TABLES=$setName BY $groupVar."
+            val sec = runInterruptible(computeDispatcher) {
+                NonparametricAndSurvivalEngine.runMultipleResponseCrosstabs(ds, setName, vars, dichMode, countedVal, catMin, catMax, groupVar, opts, syn)
+            }
+            appendOutputSection(sec, "Multiple Response Crosstabs completed")
         }
     }
 

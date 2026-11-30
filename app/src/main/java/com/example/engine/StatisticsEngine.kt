@@ -110,6 +110,12 @@ data class CrosstabsCellsConfig(
     val includeContingency: Boolean = false,
     val includeKappa: Boolean = false,
     val includeRisk: Boolean = false,
+    val includeGamma: Boolean = false,
+    val includeSomersD: Boolean = false,
+    val includeKendallTauB: Boolean = false,
+    val includeKendallTauC: Boolean = false,
+    val includeSpearman: Boolean = false,
+    val includeEta: Boolean = false,
     val includeContinuityAndFisher: Boolean = true,
     val residualsUnstd: Boolean = false,
     val residualsStd: Boolean = false,
@@ -631,8 +637,10 @@ object StatisticsEngine {
         var currentDs = dataset
         val savedZNames = mutableListOf<String>()
 
+        val hasWeight = currentDs.weightVariable != null
         for (v in vars) {
-            var n = 0
+            var nUnweighted = 0
+            var sumW = 0.0
             var sum = 0.0
             var meanAcc = 0.0
             var m2 = 0.0
@@ -641,51 +649,58 @@ object StatisticsEngine {
             val colData = currentDs.getNumericColumn(v.name)
             for (pos in activeIdx.indices) {
                 checkInterrupt(pos)
-                val d = colData[activeIdx[pos]]
+                val rowIdx = activeIdx[pos]
+                val d = colData[rowIdx]
                 if (d.isNaN()) continue
-                n++
-                sum += d
+                val w = if (hasWeight) currentDs.caseWeight(currentDs.cases[rowIdx]) else 1.0
+                if (hasWeight && w <= 0.0) continue
+                nUnweighted++
+                sumW += w
+                sum += w * d
                 if (d < minVal) minVal = d
                 if (d > maxVal) maxVal = d
                 val delta = d - meanAcc
-                meanAcc += delta / n
+                meanAcc += (w / sumW) * delta
                 val delta2 = d - meanAcc
-                m2 += delta * delta2
+                m2 += w * delta * delta2
             }
-            val variance = if (n >= 2) m2 / (n - 1) else Double.NaN
-            val sd = if (n >= 2) sqrt(variance) else Double.NaN
-            val seMean = if (n >= 2) sd / sqrt(n.toDouble()) else Double.NaN
+            val variance = if (sumW > 1.0 && nUnweighted >= 2) m2 / (sumW - 1.0) else Double.NaN
+            val sd = if (!variance.isNaN()) sqrt(variance) else Double.NaN
+            val seMean = if (!sd.isNaN() && sumW > 0.0) sd / sqrt(sumW) else Double.NaN
 
             var skew = Double.NaN
             var skewSe = Double.NaN
             var kurt = Double.NaN
             var kurtSe = Double.NaN
-            if ((config.skewness || config.kurtosis) && n >= 3 && !sd.isNaN() && sd > 1e-12) {
+            if ((config.skewness || config.kurtosis) && sumW >= 3.0 && nUnweighted >= 3 && !sd.isNaN() && sd > 1e-12) {
                 var m3 = 0.0; var m4 = 0.0
                 for (pos in activeIdx.indices) {
-                    val d = colData[activeIdx[pos]]
+                    val rowIdx = activeIdx[pos]
+                    val d = colData[rowIdx]
                     if (d.isNaN()) continue
+                    val w = if (hasWeight) currentDs.caseWeight(currentDs.cases[rowIdx]) else 1.0
+                    if (hasWeight && w <= 0.0) continue
                     val dev = d - meanAcc
                     val dev2 = dev * dev
-                    m3 += dev2 * dev
-                    m4 += dev2 * dev2
+                    m3 += w * dev2 * dev
+                    m4 += w * dev2 * dev2
                 }
-                skew = (n.toDouble() / ((n - 1) * (n - 2))) * (m3 / (sd * sd * sd))
-                skewSe = sqrt((6.0 * n * (n - 1)) / ((n - 2.0) * (n + 1.0) * (n + 3.0)))
-                if (n >= 4 && variance > 1e-12) {
-                    val nd = n.toDouble()
-                    kurt = ((nd * (nd + 1)) / ((nd - 1) * (nd - 2) * (nd - 3))) * (m4 / (variance * variance)) -
-                        (3.0 * (nd - 1) * (nd - 1)) / ((nd - 2) * (nd - 3))
-                    kurtSe = 2.0 * skewSe * sqrt((nd * nd - 1.0) / ((nd - 3.0) * (nd + 5.0)))
+                skew = (sumW / ((sumW - 1.0) * (sumW - 2.0))) * (m3 / (sd * sd * sd))
+                skewSe = sqrt((6.0 * sumW * (sumW - 1.0)) / ((sumW - 2.0) * (sumW + 1.0) * (sumW + 3.0)))
+                if (sumW >= 4.0 && variance > 1e-12) {
+                    val nd = sumW
+                    kurt = ((nd * (nd + 1.0)) / ((nd - 1.0) * (nd - 2.0) * (nd - 3.0))) * (m4 / (variance * variance)) -
+                        (3.0 * (nd - 1.0) * (nd - 1.0)) / ((nd - 2.0) * (nd - 3.0))
+                    kurtSe = 2.0 * skewSe * sqrt((nd * nd - 1.0) / ((nd - 3.0) * (nd + 5.0)).coerceAtLeast(1e-9))
                 }
             }
 
-            val m = linkedMapOf<String, String>("N" to n.toString())
-            if (config.range) m["Range"] = if (n > 0) format2(maxVal - minVal) else "."
-            if (config.minimum) m["Minimum"] = if (n > 0) format2(minVal) else "."
-            if (config.maximum) m["Maximum"] = if (n > 0) format2(maxVal) else "."
-            if (config.sum) m["Sum"] = if (n > 0) format2(sum) else "."
-            if (config.mean) m["Mean"] = if (n > 0) format4(meanAcc) else "."
+            val m = linkedMapOf<String, String>("N" to formatCount(sumW))
+            if (config.range) m["Range"] = if (sumW > 0.0) format2(maxVal - minVal) else "."
+            if (config.minimum) m["Minimum"] = if (sumW > 0.0) format2(minVal) else "."
+            if (config.maximum) m["Maximum"] = if (sumW > 0.0) format2(maxVal) else "."
+            if (config.sum) m["Sum"] = if (sumW > 0.0) format2(sum) else "."
+            if (config.mean) m["Mean"] = if (sumW > 0.0) format4(meanAcc) else "."
             if (config.seMean) m["SE Mean"] = if (!seMean.isNaN()) format4(seMean) else "."
             if (config.stdDev) m["Std. Deviation"] = if (!sd.isNaN()) format4(sd) else "."
             if (config.variance) m["Variance"] = if (!variance.isNaN()) format4(variance) else "."
@@ -697,10 +712,10 @@ object StatisticsEngine {
                 m["Kurtosis"] = if (!kurt.isNaN()) format3(kurt) else "."
                 m["SE Kurt."] = if (!kurtSe.isNaN()) format3(kurtSe) else "."
             }
-            computed.add(DescRow(v, formatVarHeader(v, options), n, if (n > 0) meanAcc else Double.NaN, sd, m))
+            computed.add(DescRow(v, formatVarHeader(v, options), nUnweighted, if (sumW > 0.0) meanAcc else Double.NaN, sd, m))
 
             // Optional Save standardized values as Z-score variables (Z<varName>)
-            if (config.saveZScores && n >= 2 && !sd.isNaN() && sd > 1e-12) {
+            if (config.saveZScores && nUnweighted >= 2 && !sd.isNaN() && sd > 1e-12) {
                 var zName = "Z${v.name}"
                 var suffix = 1
                 while (currentDs.variables.any { it.name.equals(zName, true) }) {
@@ -1155,8 +1170,11 @@ object StatisticsEngine {
             )
         }
 
-        // Symmetric Measures (Phi, Cramer's V, Contingency Coefficient, Kappa)
-        if ((cells.includePhiCramer || cells.includeContingency || cells.includeKappa) && rowKeys.size > 1 && colKeys.size > 1 && nLayer1 > 0.0) {
+        // Symmetric Measures (Nominal, Ordinal, Interval-by-Interval, Agreement)
+        val wantOrdinal = cells.includeGamma || cells.includeKendallTauB || cells.includeKendallTauC || cells.includeSpearman
+        if ((cells.includePhiCramer || cells.includeContingency || cells.includeKappa || wantOrdinal) &&
+            rowKeys.size > 1 && colKeys.size > 1 && nLayer1 > 0.0
+        ) {
             val symRecs = mutableListOf<PivotRecord>()
             val df = (rowKeys.size - 1) * (colKeys.size - 1)
             val pChi = ProbabilityDistributions.pValueChiSquare(chiSquare, df.toDouble())
@@ -1164,12 +1182,114 @@ object StatisticsEngine {
                 val phi = sqrt(chiSquare / nLayer1)
                 val minDimMinus1 = max(1, min(rowKeys.size, colKeys.size) - 1)
                 val cramerV = sqrt(chiSquare / (nLayer1 * minDimMinus1))
-                symRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal", "Measure" to "Phi"), mapOf("Value" to format3(phi), "Approx. Sig." to ProbabilityDistributions.formatSig(pChi))))
-                symRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal", "Measure" to "Cramer's V"), mapOf("Value" to format3(cramerV), "Approx. Sig." to ProbabilityDistributions.formatSig(pChi))))
+                symRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal", "Measure" to "Phi"), mapOf("Value" to format3(phi), "Approx. Std. Error" to "", "Approx. T" to "", "Approx. Sig." to ProbabilityDistributions.formatSig(pChi))))
+                symRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal", "Measure" to "Cramer's V"), mapOf("Value" to format3(cramerV), "Approx. Std. Error" to "", "Approx. T" to "", "Approx. Sig." to ProbabilityDistributions.formatSig(pChi))))
             }
             if (cells.includeContingency) {
                 val cc = sqrt(chiSquare / (chiSquare + nLayer1))
-                symRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal", "Measure" to "Contingency Coefficient"), mapOf("Value" to format3(cc), "Approx. Sig." to ProbabilityDistributions.formatSig(pChi))))
+                symRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal", "Measure" to "Contingency Coefficient"), mapOf("Value" to format3(cc), "Approx. Std. Error" to "", "Approx. T" to "", "Approx. Sig." to ProbabilityDistributions.formatSig(pChi))))
+            }
+            if (wantOrdinal) {
+                val rCount = rowKeys.size
+                val cCount = colKeys.size
+                val nMat = Array(rCount) { i -> DoubleArray(cCount) { j -> joint1[rowKeys[i] to colKeys[j]] ?: 0.0 } }
+                var pDoubled = 0.0
+                var qDoubled = 0.0
+                val cMat = Array(rCount) { DoubleArray(cCount) }
+                val dMat = Array(rCount) { DoubleArray(cCount) }
+                for (i in 0 until rCount) {
+                    for (j in 0 until cCount) {
+                        var conc = 0.0; var disc = 0.0
+                        for (k in 0 until rCount) {
+                            for (l in 0 until cCount) {
+                                val nkl = nMat[k][l]
+                                if ((k > i && l > j) || (k < i && l < j)) conc += nkl
+                                else if ((k > i && l < j) || (k < i && l > j)) disc += nkl
+                            }
+                        }
+                        cMat[i][j] = conc
+                        dMat[i][j] = disc
+                        pDoubled += nMat[i][j] * conc
+                        qDoubled += nMat[i][j] * disc
+                    }
+                }
+                val sumCD2 = (0 until rCount).sumOf { i ->
+                    (0 until cCount).sumOf { j ->
+                        val diff = cMat[i][j] - dMat[i][j]
+                        nMat[i][j] * diff * diff
+                    }
+                }
+                val pqDiff = pDoubled - qDoubled
+                val pqSum = pDoubled + qDoubled
+                val baseSumTerm = max(0.0, sumCD2 - (pqDiff * pqDiff) / nLayer1)
+                val dr = max(1e-12, nLayer1 * nLayer1 - rowKeys.sumOf { (rTot1[it] ?: 0.0).pow(2) })
+                val dc = max(1e-12, nLayer1 * nLayer1 - colKeys.sumOf { (cTot1[it] ?: 0.0).pow(2) })
+
+                if (cells.includeKendallTauB) {
+                    val tauB = pqDiff / sqrt(dr * dc)
+                    val ase0 = (2.0 / sqrt(dr * dc)) * sqrt(baseSumTerm)
+                    val tVal = if (ase0 > 1e-12) tauB / ase0 else 0.0
+                    val pVal = 2.0 * (1.0 - ProbabilityDistributions.normalCdf(abs(tVal)))
+                    symRecs.add(PivotRecord(mapOf("Category" to "Ordinal by Ordinal", "Measure" to "Kendall's tau-b"), mapOf("Value" to format3(tauB), "Approx. Std. Error" to format3(ase0), "Approx. T" to format3(tVal), "Approx. Sig." to ProbabilityDistributions.formatSig(pVal))))
+                }
+                if (cells.includeKendallTauC) {
+                    val mDim = min(rCount, cCount).coerceAtLeast(2)
+                    val tauC = (mDim * pqDiff) / (nLayer1 * nLayer1 * (mDim - 1))
+                    val ase0 = ((2.0 * mDim) / (nLayer1 * nLayer1 * (mDim - 1))) * sqrt(baseSumTerm)
+                    val tVal = if (ase0 > 1e-12) tauC / ase0 else 0.0
+                    val pVal = 2.0 * (1.0 - ProbabilityDistributions.normalCdf(abs(tVal)))
+                    symRecs.add(PivotRecord(mapOf("Category" to "Ordinal by Ordinal", "Measure" to "Kendall's tau-c"), mapOf("Value" to format3(tauC), "Approx. Std. Error" to format3(ase0), "Approx. T" to format3(tVal), "Approx. Sig." to ProbabilityDistributions.formatSig(pVal))))
+                }
+                if (cells.includeGamma) {
+                    val gamma = if (pqSum > 1e-12) pqDiff / pqSum else 0.0
+                    val aseG = if (pqSum > 1e-12) {
+                        val sG = (0 until rCount).sumOf { i ->
+                            (0 until cCount).sumOf { j ->
+                                val term = qDoubled * cMat[i][j] - pDoubled * dMat[i][j]
+                                nMat[i][j] * term * term
+                            }
+                        }
+                        (4.0 / (pqSum * pqSum)) * sqrt(sG)
+                    } else 0.0
+                    val ase0 = if (pqSum > 1e-12) (2.0 / pqSum) * sqrt(baseSumTerm) else 0.0
+                    val tVal = if (ase0 > 1e-12) gamma / ase0 else 0.0
+                    val pVal = 2.0 * (1.0 - ProbabilityDistributions.normalCdf(abs(tVal)))
+                    symRecs.add(PivotRecord(mapOf("Category" to "Ordinal by Ordinal", "Measure" to "Gamma"), mapOf("Value" to format3(gamma), "Approx. Std. Error" to format3(aseG), "Approx. T" to format3(tVal), "Approx. Sig." to ProbabilityDistributions.formatSig(pVal))))
+                }
+                if (cells.includeSpearman && nLayer1 > 2.0) {
+                    val rRanks = DoubleArray(rCount)
+                    var cumR = 0.0
+                    for (i in 0 until rCount) {
+                        val cnt = rTot1[rowKeys[i]] ?: 0.0
+                        rRanks[i] = cumR + 0.5 * (cnt + 1.0)
+                        cumR += cnt
+                    }
+                    val cRanks = DoubleArray(cCount)
+                    var cumC = 0.0
+                    for (j in 0 until cCount) {
+                        val cnt = cTot1[colKeys[j]] ?: 0.0
+                        cRanks[j] = cumC + 0.5 * (cnt + 1.0)
+                        cumC += cnt
+                    }
+                    val meanRank = 0.5 * (nLayer1 + 1.0)
+                    var srr = 0.0; var scc = 0.0; var src = 0.0
+                    for (i in 0 until rCount) {
+                        val drRank = rRanks[i] - meanRank
+                        srr += (rTot1[rowKeys[i]] ?: 0.0) * drRank * drRank
+                    }
+                    for (j in 0 until cCount) {
+                        val dcRank = cRanks[j] - meanRank
+                        scc += (cTot1[colKeys[j]] ?: 0.0) * dcRank * dcRank
+                    }
+                    for (i in 0 until rCount) for (j in 0 until cCount) {
+                        src += nMat[i][j] * (rRanks[i] - meanRank) * (cRanks[j] - meanRank)
+                    }
+                    val rho = if (srr > 1e-12 && scc > 1e-12) (src / sqrt(srr * scc)).coerceIn(-1.0, 1.0) else 0.0
+                    val tS = if (abs(rho) < 1.0 - 1e-12) rho * sqrt((nLayer1 - 2.0) / (1.0 - rho * rho)) else 0.0
+                    val pS = ProbabilityDistributions.pValueT(tS, (nLayer1 - 2.0).coerceAtLeast(1.0))
+                    val aseS = sqrt(((1.0 - rho * rho) / (nLayer1 - 2.0)).coerceAtLeast(0.0))
+                    symRecs.add(PivotRecord(mapOf("Category" to "Interval by Interval", "Measure" to "Spearman Correlation"), mapOf("Value" to format3(rho), "Approx. Std. Error" to format3(aseS), "Approx. T" to format3(tS), "Approx. Sig." to ProbabilityDistributions.formatSig(pS))))
+                }
             }
             if (cells.includeKappa && rowKeys.size == colKeys.size) {
                 var p0 = 0.0; var pe = 0.0
@@ -1182,7 +1302,7 @@ object StatisticsEngine {
                 val seK = sqrt((p0 * (1.0 - p0)) / (nLayer1 * (1.0 - pe).pow(2)).coerceAtLeast(1e-12))
                 val zK = if (seK > 1e-12) kappa / seK else 0.0
                 val pK = 2.0 * (1.0 - ProbabilityDistributions.normalCdf(abs(zK)))
-                symRecs.add(PivotRecord(mapOf("Category" to "Measure of Agreement", "Measure" to "Kappa"), mapOf("Value" to format3(kappa), "Approx. Sig." to ProbabilityDistributions.formatSig(pK))))
+                symRecs.add(PivotRecord(mapOf("Category" to "Measure of Agreement", "Measure" to "Kappa"), mapOf("Value" to format3(kappa), "Approx. Std. Error" to format3(seK), "Approx. T" to format3(zK), "Approx. Sig." to ProbabilityDistributions.formatSig(pK))))
             }
             if (symRecs.isNotEmpty()) {
                 nodes.add(
@@ -1192,8 +1312,108 @@ object StatisticsEngine {
                         allDimensions = listOf("Category", "Measure"),
                         rowDimensions = listOf("Category", "Measure"),
                         colDimensions = emptyList(),
-                        metricColumns = listOf("Value", "Approx. Sig."),
+                        metricColumns = listOf("Value", "Approx. Std. Error", "Approx. T", "Approx. Sig."),
                         records = symRecs,
+                        tableLookStyle = look
+                    )
+                )
+            }
+        }
+
+        // Directional Measures (Somers' d & Eta)
+        if ((cells.includeSomersD || cells.includeEta) && rowKeys.size > 1 && colKeys.size > 1 && nLayer1 > 0.0) {
+            val dirRecs = mutableListOf<PivotRecord>()
+            if (cells.includeSomersD) {
+                val rCount = rowKeys.size
+                val cCount = colKeys.size
+                val nMat = Array(rCount) { i -> DoubleArray(cCount) { j -> joint1[rowKeys[i] to colKeys[j]] ?: 0.0 } }
+                var pDoubled = 0.0
+                var qDoubled = 0.0
+                var sumCD2 = 0.0
+                for (i in 0 until rCount) {
+                    for (j in 0 until cCount) {
+                        var conc = 0.0; var disc = 0.0
+                        for (k in 0 until rCount) for (l in 0 until cCount) {
+                            val nkl = nMat[k][l]
+                            if ((k > i && l > j) || (k < i && l < j)) conc += nkl
+                            else if ((k > i && l < j) || (k < i && l > j)) disc += nkl
+                        }
+                        pDoubled += nMat[i][j] * conc
+                        qDoubled += nMat[i][j] * disc
+                        val diff = conc - disc
+                        sumCD2 += nMat[i][j] * diff * diff
+                    }
+                }
+                val pqDiff = pDoubled - qDoubled
+                val baseSumTerm = max(0.0, sumCD2 - (pqDiff * pqDiff) / nLayer1)
+                val dr = max(1e-12, nLayer1 * nLayer1 - rowKeys.sumOf { (rTot1[it] ?: 0.0).pow(2) })
+                val dc = max(1e-12, nLayer1 * nLayer1 - colKeys.sumOf { (cTot1[it] ?: 0.0).pow(2) })
+                val dSymDen = max(1e-12, 0.5 * (dr + dc))
+                fun addSomers(depName: String, denom: Double) {
+                    val dVal = pqDiff / denom
+                    val ase0 = (2.0 / denom) * sqrt(baseSumTerm)
+                    val tVal = if (ase0 > 1e-12) dVal / ase0 else 0.0
+                    val pVal = 2.0 * (1.0 - ProbabilityDistributions.normalCdf(abs(tVal)))
+                    dirRecs.add(PivotRecord(mapOf("Category" to "Ordinal by Ordinal — Somers' d", "Measure" to depName), mapOf("Value" to format3(dVal), "Approx. Std. Error" to format3(ase0), "Approx. T" to format3(tVal), "Approx. Sig." to ProbabilityDistributions.formatSig(pVal))))
+                }
+                addSomers("Symmetric", dSymDen)
+                addSomers("$rowDimName Dependent", dc)
+                addSomers("$colDimName Dependent", dr)
+            }
+            if (cells.includeEta) {
+                val rNums = rowKeys.mapIndexed { i, rk -> com.example.model.toLocalizedDoubleOrNull(rk) ?: (i + 1).toDouble() }
+                val cNums = colKeys.mapIndexed { j, ck -> com.example.model.toLocalizedDoubleOrNull(ck) ?: (j + 1).toDouble() }
+                // Row dependent (Col groups):
+                var sumR = 0.0; var sumC = 0.0
+                for (i in rowKeys.indices) for (j in colKeys.indices) {
+                    val cnt = joint1[rowKeys[i] to colKeys[j]] ?: 0.0
+                    sumR += cnt * rNums[i]; sumC += cnt * cNums[j]
+                }
+                val meanR = sumR / nLayer1
+                val meanC = sumC / nLayer1
+                var ssTotR = 0.0; var ssBetR = 0.0
+                for (j in colKeys.indices) {
+                    val nj = cTot1[colKeys[j]] ?: 0.0
+                    if (nj <= 0.0) continue
+                    var sumRj = 0.0
+                    for (i in rowKeys.indices) {
+                        val cnt = joint1[rowKeys[i] to colKeys[j]] ?: 0.0
+                        sumRj += cnt * rNums[i]
+                        ssTotR += cnt * (rNums[i] - meanR).pow(2)
+                    }
+                    val mrj = sumRj / nj
+                    ssBetR += nj * (mrj - meanR).pow(2)
+                }
+                val etaRDep = if (ssTotR > 1e-12) sqrt((ssBetR / ssTotR).coerceIn(0.0, 1.0)) else 0.0
+
+                var ssTotC = 0.0; var ssBetC = 0.0
+                for (i in rowKeys.indices) {
+                    val ni = rTot1[rowKeys[i]] ?: 0.0
+                    if (ni <= 0.0) continue
+                    var sumCi = 0.0
+                    for (j in colKeys.indices) {
+                        val cnt = joint1[rowKeys[i] to colKeys[j]] ?: 0.0
+                        sumCi += cnt * cNums[j]
+                        ssTotC += cnt * (cNums[j] - meanC).pow(2)
+                    }
+                    val mci = sumCi / ni
+                    ssBetC += ni * (mci - meanC).pow(2)
+                }
+                val etaCDep = if (ssTotC > 1e-12) sqrt((ssBetC / ssTotC).coerceIn(0.0, 1.0)) else 0.0
+
+                dirRecs.add(PivotRecord(mapOf("Category" to "Nominal by Interval — Eta", "Measure" to "$rowDimName Dependent"), mapOf("Value" to format3(etaRDep), "Approx. Std. Error" to "", "Approx. T" to "", "Approx. Sig." to "")))
+                dirRecs.add(PivotRecord(mapOf("Category" to "Nominal by Interval — Eta", "Measure" to "$colDimName Dependent"), mapOf("Value" to format3(etaCDep), "Approx. Std. Error" to "", "Approx. T" to "", "Approx. Sig." to "")))
+            }
+            if (dirRecs.isNotEmpty()) {
+                nodes.add(
+                    OutputNode.PivotTableNode(
+                        label = "Directional Measures",
+                        title = "Directional Measures",
+                        allDimensions = listOf("Category", "Measure"),
+                        rowDimensions = listOf("Category", "Measure"),
+                        colDimensions = emptyList(),
+                        metricColumns = listOf("Value", "Approx. Std. Error", "Approx. T", "Approx. Sig."),
+                        records = dirRecs,
                         tableLookStyle = look
                     )
                 )

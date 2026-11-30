@@ -380,8 +380,8 @@ object ResearchWorkflowEngine {
                 }
             val of = matchList.firstOrNull()
             if (of != null) {
-                val oNum = of.statisticValue.toDoubleOrNull()
-                val eNum = ef.statisticValue.substringBefore(" ").toDoubleOrNull()
+                val oNum = com.example.model.toLocalizedDoubleOrNull(of.statisticValue)
+                val eNum = com.example.model.toLocalizedDoubleOrNull(ef.statisticValue.substringBefore(" "))
                 val status = when {
                     ef.datasetCompatibility == CompatibilityStatus.CONFLICTED ->
                         if (isPersian) "تعارض Dataset / حجم نمونه" else "Dataset / N Conflict"

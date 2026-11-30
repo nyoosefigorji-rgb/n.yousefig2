@@ -69,8 +69,21 @@ data class LinearRegressionResult(
     val tVals: DoubleArray,
     val pVals: DoubleArray,
     val tolerances: DoubleArray,
-    val vifs: DoubleArray
+    val vifs: DoubleArray,
+    val invXtX: DoubleArray? = null
 )
+
+data class LinearRegressionSaveConfig(
+    val saveUnstdPred: Boolean = false,
+    val saveStdPred: Boolean = false,
+    val saveUnstdResid: Boolean = false,
+    val saveStdResid: Boolean = false,
+    val saveCooks: Boolean = false,
+    val saveLeverage: Boolean = false
+) {
+    val anySelected: Boolean
+        get() = saveUnstdPred || saveStdPred || saveUnstdResid || saveStdResid || saveCooks || saveLeverage
+}
 
 object MultivariateAndRegressionEngine {
 
@@ -113,7 +126,51 @@ object MultivariateAndRegressionEngine {
         missingMode: String? = null,
         options: AppOptions,
         syntaxUsed: String
-    ): OutputSection {
+    ): OutputSection = runLinearRegressionWithSave(
+        dataset = dataset,
+        depVarName = depVarName,
+        blocks = blocks,
+        method = method,
+        includeCollinearity = includeCollinearity,
+        includeDurbinWatson = includeDurbinWatson,
+        includeR2Change = includeR2Change,
+        includeConfidenceIntervals = includeConfidenceIntervals,
+        entryAlpha = entryAlpha,
+        removalAlpha = removalAlpha,
+        confidenceLevel = confidenceLevel,
+        includeConstant = includeConstant,
+        includeDescriptives = includeDescriptives,
+        includePartPartial = includePartPartial,
+        includeResidualPlots = includeResidualPlots,
+        includeCasewiseOutliers = includeCasewiseOutliers,
+        missingMode = missingMode,
+        saveConfig = LinearRegressionSaveConfig(),
+        options = options,
+        syntaxUsed = syntaxUsed
+    ).section
+
+    fun runLinearRegressionWithSave(
+        dataset: Dataset,
+        depVarName: String,
+        blocks: List<List<String>>,
+        method: RegressionMethod,
+        includeCollinearity: Boolean,
+        includeDurbinWatson: Boolean,
+        includeR2Change: Boolean,
+        includeConfidenceIntervals: Boolean,
+        entryAlpha: Double = 0.05,
+        removalAlpha: Double = 0.10,
+        confidenceLevel: Double? = null,
+        includeConstant: Boolean = true,
+        includeDescriptives: Boolean = false,
+        includePartPartial: Boolean = false,
+        includeResidualPlots: Boolean = false,
+        includeCasewiseOutliers: Boolean = false,
+        missingMode: String? = null,
+        saveConfig: LinearRegressionSaveConfig = LinearRegressionSaveConfig(),
+        options: AppOptions,
+        syntaxUsed: String
+    ): ProcedureWithDatasetResult {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val conf = (confidenceLevel ?: (1.0 - options.defaultAlpha)).coerceIn(0.50, 0.999)
         val ciAlpha = 1.0 - conf
@@ -130,7 +187,7 @@ object MultivariateAndRegressionEngine {
         val allPredictors = cleanBlocks.flatten().distinct()
         if (depVar == null || allPredictors.isEmpty()) {
             nodes.add(OutputNode.TextNode(title = "Regression Error", body = "Select a numeric dependent variable and at least one independent predictor."))
-            return OutputSection(title = "Regression", nodes = nodes)
+            return ProcedureWithDatasetResult(OutputSection(title = "Regression", nodes = nodes))
         }
 
         val predVars = allPredictors.mapNotNull { dataset.getVariable(it) }
@@ -145,7 +202,7 @@ object MultivariateAndRegressionEngine {
                     body = "Matrix size (${activeRows.size} cases x $pTotal predictors) exceeds safe free heap (${MemoryResourceGuard.runtimeMemorySummary()}). Filter cases or select fewer predictors."
                 )
             )
-            return OutputSection(title = "Regression", nodes = nodes)
+            return ProcedureWithDatasetResult(OutputSection(title = "Regression", nodes = nodes))
         }
 
         val initCap = min(activeRows.size, 256).coerceAtLeast(32)
@@ -215,13 +272,17 @@ object MultivariateAndRegressionEngine {
         val n = yBuilder.size
         if (n <= pTotal + (if (includeConstant) 2 else 1)) {
             nodes.add(OutputNode.TextNode(title = "Regression Warning", body = "Insufficient valid cases (N=$n) for $pTotal predictors."))
-            return OutputSection(title = "Regression", nodes = nodes)
+            return ProcedureWithDatasetResult(OutputSection(title = "Regression", nodes = nodes))
         }
 
         val yArr = yBuilder.toDoubleArray()
         val xCols = Array(pTotal) { j -> xBuilders[j].toDoubleArray() }
         val rowCaseNumbers = rowCaseNumBuilder.toIntArray()
 
+        var updatedDataset: Dataset? = null
+        val savedVarNames = mutableListOf<String>()
+        val rowOrigIndices = dataset.getActiveIndices()
+        val validOrigIndices = PrimitiveIntBuffer(initCap)
         val modelSummaryRecs = mutableListOf<PivotRecord>()
         val anovaRecs = mutableListOf<PivotRecord>()
         val coeffRecs = mutableListOf<PivotRecord>()
@@ -425,9 +486,9 @@ object MultivariateAndRegressionEngine {
                 nodes.add(PivotNode("Excluded Variables", "Excluded Variables", listOf("Model", "Variable"), listOf("Model", "Variable"), emptyList(), listOf("Beta In", "t", "Sig.", "Min Tolerance"), excludedRecs, look))
             }
 
-            // Residual Diagnostics & Plots on final model
+            // Residual Diagnostics, Plots & /SAVE Variables on final model
             val finalRes = lastRes
-            if (finalRes != null && (includeResidualPlots || includeCasewiseOutliers)) {
+            if (finalRes != null && (includeResidualPlots || includeCasewiseOutliers || saveConfig.anySelected)) {
                 val predArr = DoubleArray(n)
                 val residArr = DoubleArray(n)
                 val offset = if (includeConstant) 1 else 0
@@ -444,6 +505,89 @@ object MultivariateAndRegressionEngine {
 
                 val zPred = DoubleArray(n) { (predArr[it] - pMean) / pSd }
                 val zResid = DoubleArray(n) { residArr[it] / seEst }
+
+                if (saveConfig.anySelected) {
+                    val mDim = finalRes.betas.size
+                    val invMat = finalRes.invXtX
+                    val msRes = (finalRes.ssRes / finalRes.dfRes.coerceAtLeast(1)).coerceAtLeast(1e-12)
+                    val levArr = if ((saveConfig.saveLeverage || saveConfig.saveCooks) && invMat != null) DoubleArray(n) else null
+                    val cookArr = if (saveConfig.saveCooks && invMat != null) DoubleArray(n) else null
+                    if (levArr != null && invMat != null) {
+                        val xVec = DoubleArray(mDim)
+                        val tmpVec = DoubleArray(mDim)
+                        for (i in 0 until n) {
+                            if (includeConstant) xVec[0] = 1.0
+                            lastActiveIdx.forEachIndexed { pos, origIdx -> xVec[pos + offset] = xCols[origIdx][i] }
+                            var h = 0.0
+                            for (a in 0 until mDim) {
+                                var s = 0.0
+                                for (b in 0 until mDim) s += invMat[a * mDim + b] * xVec[b]
+                                tmpVec[a] = s
+                                h += xVec[a] * s
+                            }
+                            val hSafe = h.coerceIn(0.0, 0.999999)
+                            levArr[i] = hSafe
+                            if (cookArr != null) {
+                                val denom = mDim * msRes * (1.0 - hSafe).pow(2)
+                                cookArr[i] = if (denom > 1e-12) (residArr[i] * residArr[i] * hSafe) / denom else 0.0
+                            }
+                        }
+                    }
+
+                    val existingNames = dataset.variables.map { it.name }.toMutableList()
+                    fun uniqueSaveName(base: String): String {
+                        var cand = base; var suf = 1
+                        while (existingNames.any { it.equals(cand, true) }) {
+                            cand = "${base.substringBefore("_")}_${++suf}"
+                        }
+                        existingNames.add(cand)
+                        return cand
+                    }
+                    val saveCols = mutableListOf<Triple<VariableDef, DoubleArray, String>>()
+                    if (saveConfig.saveUnstdPred) saveCols.add(Triple(VariableDef(uniqueSaveName("PRE_1"), VariableType.NUMERIC, 10, 4, "Unstandardized Predicted Value", measure = MeasurementLevel.SCALE), predArr, "Unstandardized Predicted"))
+                    if (saveConfig.saveStdPred) saveCols.add(Triple(VariableDef(uniqueSaveName("ZPR_1"), VariableType.NUMERIC, 10, 4, "Standardized Predicted Value", measure = MeasurementLevel.SCALE), zPred, "Standardized Predicted"))
+                    if (saveConfig.saveUnstdResid) saveCols.add(Triple(VariableDef(uniqueSaveName("RES_1"), VariableType.NUMERIC, 10, 4, "Unstandardized Residual", measure = MeasurementLevel.SCALE), residArr, "Unstandardized Residual"))
+                    if (saveConfig.saveStdResid) saveCols.add(Triple(VariableDef(uniqueSaveName("ZRE_1"), VariableType.NUMERIC, 10, 4, "Standardized Residual", measure = MeasurementLevel.SCALE), zResid, "Standardized Residual"))
+                    if (saveConfig.saveCooks && cookArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("COO_1"), VariableType.NUMERIC, 10, 5, "Cook's Distance", measure = MeasurementLevel.SCALE), cookArr, "Cook's Distance"))
+                    if (saveConfig.saveLeverage && levArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("LEV_1"), VariableType.NUMERIC, 10, 5, "Centered Leverage Value", measure = MeasurementLevel.SCALE), levArr, "Leverage"))
+
+                    if (saveCols.isNotEmpty()) {
+                        val validRowLookup = HashMap<Int, Int>(n * 2)
+                        var activeCursor = 0
+                        for (pos in rowCaseNumbers.indices) {
+                            val caseOrdinal = rowCaseNumbers[pos] - 1
+                            if (caseOrdinal in rowOrigIndices.indices) {
+                                validRowLookup[rowOrigIndices[caseOrdinal]] = pos
+                            }
+                            activeCursor++
+                        }
+                        val allNewVars = dataset.variables + saveCols.map { it.first }
+                        val allColNames = allNewVars.map { it.name }
+                        val colIdxMap = CompactRowMap.buildIndex(allColNames)
+                        val newCases = ArrayList<Map<String, String>>(dataset.cases.size)
+                        for (origR in dataset.cases.indices) {
+                            val row = dataset.cases[origR]
+                            val matchPos = validRowLookup[origR]
+                            val arr = Array(allColNames.size) { c ->
+                                if (c < dataset.variables.size) {
+                                    row[allColNames[c]].orEmpty()
+                                } else {
+                                    val sIdx = c - dataset.variables.size
+                                    if (matchPos != null) com.example.model.formatCleanDecimal(saveCols[sIdx].second[matchPos], saveCols[sIdx].first.decimals) else ""
+                                }
+                            }
+                            newCases.add(CompactRowMap(colIdxMap, arr))
+                        }
+                        updatedDataset = dataset.copy(variables = allNewVars, cases = newCases)
+                        saveCols.forEach { savedVarNames.add("${it.first.name} (${it.third})") }
+                        nodes.add(
+                            OutputNode.TextNode(
+                                title = "Saved Regression Variables",
+                                body = "Appended to active dataset: ${savedVarNames.joinToString(", ")}"
+                            )
+                        )
+                    }
+                }
 
                 if (includeCasewiseOutliers) {
                     val rsRecs = listOf(
@@ -526,13 +670,14 @@ object MultivariateAndRegressionEngine {
                 Arrays.fill(predArr, 0.0); Arrays.fill(residArr, 0.0)
                 Arrays.fill(zPred, 0.0); Arrays.fill(zResid, 0.0)
             }
+            finalRes?.invXtX?.let { Arrays.fill(it, 0.0) }
         } finally {
             Arrays.fill(yArr, 0.0)
             xCols.forEach { Arrays.fill(it, 0.0) }
             MemoryResourceGuard.releaseAfterProcedure()
         }
 
-        return OutputSection(title = "Linear Regression", nodes = nodes)
+        return ProcedureWithDatasetResult(OutputSection(title = "Linear Regression", nodes = nodes), updatedDataset)
     }
 
     private fun buildCoeffRecord(
@@ -693,7 +838,7 @@ object MultivariateAndRegressionEngine {
                 }
             }
 
-            LinearRegressionResult(r, r2, adjR2, seEst, dw, ssReg, ssRes, dfReg, dfRes, fVal, fSig, betas, seBetas, stdBetas, tVals, pVals, tolerances, vifs)
+            LinearRegressionResult(r, r2, adjR2, seEst, dw, ssReg, ssRes, dfReg, dfRes, fVal, fSig, betas, seBetas, stdBetas, tVals, pVals, tolerances, vifs, invXtX.copyOf())
         } finally {
             Arrays.fill(xtx, 0.0)
             Arrays.fill(xty, 0.0)
