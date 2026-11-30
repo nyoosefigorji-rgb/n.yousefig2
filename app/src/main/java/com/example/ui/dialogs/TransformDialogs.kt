@@ -710,21 +710,26 @@ private fun VarChipRow(items: List<String>, selected: String, onSelect: (String)
 fun ReplaceMissingValuesDialog(
     dataset: Dataset,
     onDismiss: () -> Unit,
-    onRun: (List<String>, com.example.engine.MissingReplaceMethod, Int, Boolean) -> Unit,
+    onRun: (List<String>, com.example.engine.MissingReplaceMethod, Int, Boolean, String?) -> Unit,
     onPasteSyntax: (String) -> Unit
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
     var vars by remember { mutableStateOf(listOf<String>()) }
     var method by remember { mutableStateOf(com.example.engine.MissingReplaceMethod.SERIES_MEAN) }
+    var spanAll by remember { mutableStateOf(false) }
     var spanStr by remember { mutableStateOf("2") }
     var createNewVars by remember { mutableStateOf(true) }
+    var customName by remember { mutableStateOf("") }
 
     SpssDialogShell(
         title = "Replace Missing Values",
         subtitle = "Transform > Replace Missing Values...",
         onDismiss = onDismiss,
         okEnabled = vars.isNotEmpty(),
-        onOk = { onRun(vars, method, (spanStr.toLocalizedIntOrNull() ?: 2).coerceIn(1, 20), createNewVars) },
+        onOk = {
+            val resolvedSpan = if (spanAll) Int.MAX_VALUE else (spanStr.toLocalizedIntOrNull() ?: 2).coerceIn(1, 500)
+            onRun(vars, method, resolvedSpan, createNewVars, customName.trim().ifBlank { null })
+        },
         onPaste = {
             val fn = when (method) {
                 com.example.engine.MissingReplaceMethod.SERIES_MEAN -> "SMEAN"
@@ -733,13 +738,34 @@ fun ReplaceMissingValuesDialog(
                 com.example.engine.MissingReplaceMethod.LINEAR_INTERP -> "LINT"
                 com.example.engine.MissingReplaceMethod.LINEAR_TREND -> "TREND"
             }
-            onPasteSyntax("RMV /${vars.firstOrNull() ?: "var"}_1=$fn(${vars.joinToString(" ")}).")
+            val spanArg = if (method == com.example.engine.MissingReplaceMethod.NEARBY_MEAN || method == com.example.engine.MissingReplaceMethod.NEARBY_MEDIAN) {
+                if (spanAll) ",ALL" else ",${spanStr.toLocalizedIntOrNull() ?: 2}"
+            } else ""
+            val targetOut = customName.trim().ifBlank { "${vars.firstOrNull() ?: "var"}_1" }
+            onPasteSyntax("RMV /$targetOut=$fn(${vars.joinToString(" ")}$spanArg).")
         },
-        onReset = { vars = emptyList(); method = com.example.engine.MissingReplaceMethod.SERIES_MEAN; spanStr = "2"; createNewVars = true }
+        onReset = {
+            vars = emptyList()
+            method = com.example.engine.MissingReplaceMethod.SERIES_MEAN
+            spanAll = false
+            spanStr = "2"
+            createNewVars = true
+            customName = ""
+        }
     ) {
-        MultiVariableTransferBox(numVars, vars, "Variable(s) to Impute:", { vars = vars + it }, { vars = vars - it })
+        MultiVariableTransferBox(numVars, vars, "New Variable(s) Source:", { vars = vars + it }, { vars = vars - it })
         Spacer(Modifier.height(8.dp))
-        Text("Estimation Method:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Text("Name and Method:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        if (createNewVars) {
+            OutlinedTextField(
+                value = customName,
+                onValueChange = { customName = it },
+                label = { Text("New Variable Name(s) (opt., default: <var>_1)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(4.dp))
+        }
         com.example.engine.MissingReplaceMethod.entries.forEach { m ->
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { method = m }) {
                 RadioButton(selected = method == m, onClick = { method = m })
@@ -747,9 +773,26 @@ fun ReplaceMissingValuesDialog(
             }
         }
         if (method == com.example.engine.MissingReplaceMethod.NEARBY_MEAN || method == com.example.engine.MissingReplaceMethod.NEARBY_MEDIAN) {
-            OutlinedTextField(value = spanStr, onValueChange = { spanStr = it }, label = { Text("Span of nearby points (k)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(4.dp))
+            Text("Span of nearby points:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { spanAll = false }) {
+                RadioButton(selected = !spanAll, onClick = { spanAll = false })
+                Text("Number:", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.weight(0.1f))
+                OutlinedTextField(
+                    value = spanStr,
+                    onValueChange = { spanStr = it },
+                    enabled = !spanAll,
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { spanAll = true }) {
+                RadioButton(selected = spanAll, onClick = { spanAll = true })
+                Text("All", style = MaterialTheme.typography.bodySmall)
+            }
         }
-        DialogCheckboxRow("Create new imputed variables (_1) instead of overwriting", createNewVars) { createNewVars = it }
+        DialogCheckboxRow("Create new imputed variables instead of overwriting", createNewVars) { createNewVars = it }
     }
 }
 

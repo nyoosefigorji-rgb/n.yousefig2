@@ -1084,7 +1084,6 @@ enum class DialogProcedure(val title: String, val menuPath: String) {
     HIERARCHICAL_CLUSTER("Hierarchical Cluster", "Analyze > Classify > Hierarchical Cluster..."),
     AUTOCORRELATIONS("Autocorrelations (ACF/PACF)", "Analyze > Forecasting > Autocorrelations..."),
     ROC_CURVE("ROC Curve", "Analyze > ROC Curve..."),
-    RESEARCH_WORKFLOW_WIZARD("Research Workflow Wizard", "Analyze > Research Workflow Wizard..."),
     CHART_BUILDER("Chart Builder", "Graphs > Chart Builder..."),
     SORT_CASES("Sort Cases", "Data > Sort Cases..."),
     SORT_VARIABLES("Sort Variables", "Data > Sort Variables..."),
@@ -1107,6 +1106,7 @@ enum class DialogProcedure(val title: String, val menuPath: String) {
     REPLACE_MISSING("Replace Missing Values", "Transform > Replace Missing Values..."),
     VISUAL_BINNING("Visual Binning", "Transform > Visual Binning..."),
     DATE_TIME_WIZARD("Date and Time Wizard", "Transform > Date and Time Wizard..."),
+    CREATE_DUMMY_VARIABLES("Create Dummy Variables", "Transform > Create Dummy Variables..."),
     RNG_SETTINGS("Random Number Generators", "Transform > Random Number Generators..."),
     SAMPLE_SIZE_CALC("Power & Sample Size Analysis", "Utilities > Power & Sample Size...")
 }

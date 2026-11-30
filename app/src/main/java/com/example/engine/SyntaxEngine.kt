@@ -32,9 +32,9 @@ object SyntaxEngine {
 
     val knownCommands = setOf(
         "FREQUENCIES", "DESCRIPTIVES", "CROSSTABS", "EXAMINE", "PPLOT", "RELIABILITY", "RATIO",
-        "MEANS", "T-TEST", "ONEWAY", "CORRELATIONS", "PARTIAL", "REGRESSION", "FACTOR", "CURVEFIT",
+        "MEANS", "T-TEST", "ONEWAY", "CORRELATIONS", "NONPAR", "PARTIAL", "REGRESSION", "FACTOR", "CURVEFIT",
         "UNIANOVA", "LOGISTIC", "DISCRIMINANT", "PROXIMITIES", "CLUSTER", "QUICK", "TWOSTEP",
-        "NPAR", "RMV", "KM", "SURVIVAL", "COXREG", "GLM", "ACF", "ROC", "MULT", "ANOMALY",
+        "NPAR", "RMV", "CREATE", "DUMMY", "KM", "SURVIVAL", "COXREG", "GLM", "ACF", "ROC", "MULT", "ANOMALY",
         "SORT", "SPLIT", "SELECT", "FILTER", "USE", "WEIGHT", "RECODE", "AUTORECODE", "COUNT", "RANK",
         "COMPUTE", "IF", "AGGREGATE", "VARSTOCASES", "CASESTOVARS", "VALIDATE", "FLIP", "SET", "EXECUTE",
         "GGRAPH", "GRAPH", "TITLE", "COMMENT", "*"
@@ -42,13 +42,15 @@ object SyntaxEngine {
 
     val knownSubcommands = setOf(
         "VARIABLES", "BARCHART", "PIECHART", "HISTOGRAM", "FORMAT", "ORDER",
-        "STATISTICS", "NTILES", "PERCENTILES", "MISSING", "GROUPED",
+        "STATISTICS", "NTILES", "PERCENTILES", "MISSING", "GROUPED", "STYLE", "HIDESMALL",
         "TABLES", "CELLS", "COUNT", "BY", "LAYERED", "SEPARATE", "OFF", "ALL", "CASES", "IF",
         "TESTVAL", "GROUPS", "PAIRS", "WITH", "POSTHOC", "DEPENDENT", "METHOD", "RESIDUALS",
-        "ROTATION", "CRITERIA", "MODEL", "STATUS", "EVENT", "CONTINUOUS", "CATEGORICAL",
+        "ROTATION", "EXTRACTION", "ANALYSIS", "PRINT", "CRITERIA", "MODEL", "SCALE", "SUMMARY", "ICC",
+        "STATUS", "EVENT", "CONTINUOUS", "CATEGORICAL", "ES", "DISPLAY", "STANDARDIZER", "CI", "CILEVEL",
         "SAVE", "SORT", "PLOT", "EMMEANS", "CONTRAST", "CLASSIFY", "PRIORS", "ORIGIN", "NOORIGIN",
         "INTO", "WSFACTOR", "MEASURE", "BREAK", "FROM", "MAKE", "INDEX", "ID", "INTERVALS",
-        "MAXLAG", "DIFF", "TIES", "RANK", "PERCENT", "NORMAL", "RNG", "MTINDEX", "DESCENDING", "BLANK"
+        "MAXLAG", "DIFF", "TIES", "RANK", "PERCENT", "NORMAL", "RNG", "MTINDEX", "DESCENDING", "BLANK",
+        "ROOTNAME", "REFERENCE"
     )
 
     val knownKeywords = setOf(
@@ -180,6 +182,7 @@ object SyntaxEngine {
                     upper.contains("DFREQ") -> FreqSortOrder.DESC_COUNT
                     else -> FreqSortOrder.ASC_VALUE
                 }
+                val cutPts = Regex("/NTILES\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 2..20 }
                 val statsCfg = FrequenciesStatsConfig(
                     mean = statsSection.contains("MEAN") || statsSection.contains("ALL"),
                     median = statsSection.contains("MEDIAN") || statsSection.contains("ALL"),
@@ -194,6 +197,9 @@ object SyntaxEngine {
                     seMean = statsSection.contains("SEMEAN") || statsSection.contains("ALL"),
                     skewness = statsSection.contains("SKEWNESS") || statsSection.contains("ALL"),
                     kurtosis = statsSection.contains("KURTOSIS") || statsSection.contains("ALL"),
+                    cutPointsEqualGroups = cutPts,
+                    valuesAreGroupMidpoints = upper.contains("/GROUPED"),
+                    createApaStyleTables = upper.contains("APA"),
                     customPercentiles = customPctList.distinct().sorted(),
                     sortOrder = sortOrd
                 )
@@ -257,6 +263,7 @@ object SyntaxEngine {
                 val hasAllStats = statsPart.contains("ALL")
                 val alphaVal = com.example.model.toLocalizedDoubleOrNull(Regex("ALPHA\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1))
                     ?: options.defaultAlpha
+                val hideSmall = Regex("/HIDESMALL\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toIntOrNull()
                 val cellsCfg = CrosstabsCellsConfig(
                     observedCount = cellsPart.contains("COUNT") || !upper.contains("/CELLS"),
                     expectedCount = cellsPart.contains("EXPECTED"),
@@ -266,8 +273,12 @@ object SyntaxEngine {
                     includeChiSquare = statsPart.contains("CHISQ") || hasAllStats || !hasStats,
                     includePhiCramer = statsPart.contains("PHI") || hasAllStats,
                     includeContingency = statsPart.contains("CC") || hasAllStats,
+                    includeLambda = statsPart.contains("LAMBDA") || hasAllStats,
+                    includeUncertaintyCoeff = statsPart.contains("UC") || hasAllStats,
                     includeKappa = statsPart.contains("KAPPA") || hasAllStats,
                     includeRisk = statsPart.contains("RISK") || hasAllStats,
+                    includeMcNemar = statsPart.contains("MCNEMAR") || hasAllStats,
+                    includeCochranMantelHaenszel = statsPart.contains("CMH") || hasAllStats,
                     includeGamma = statsPart.contains("GAMMA") || hasAllStats,
                     includeSomersD = statsPart.contains("SOMERSD") || hasAllStats,
                     includeKendallTauB = statsPart.contains("BTAU") || hasAllStats,
@@ -278,6 +289,10 @@ object SyntaxEngine {
                     residualsStd = cellsPart.contains("SRESID") && !cellsPart.contains("ASRESID") || Regex("\\bSRESID\\b").containsMatchIn(cellsPart),
                     residualsAdjStd = cellsPart.contains("ASRESID"),
                     compareColProps = cellsPart.contains("BPROP"),
+                    displayClusteredBarCharts = upper.contains("/BARCHART"),
+                    suppressTables = upper.contains("NOTABLES"),
+                    createApaStyleTable = upper.contains("APA"),
+                    hideSmallCountsLessThan = hideSmall,
                     alpha = alphaVal
                 )
                 if (rVar != null && cVar != null) {
@@ -555,8 +570,10 @@ object SyntaxEngine {
                 val srcVars = insideParens.flatMap { it.split(Regex("[\\s,]+")) }
                     .mapNotNull { tok -> tok.takeIf { it.toIntOrNull() == null }?.let { dataset.getVariable(it)?.name } }
                     .distinct()
-                val span = insideParens.flatMap { it.split(Regex("[\\s,]+")) }
-                    .mapNotNull { com.example.model.toLocalizedIntOrNull(it) }.firstOrNull() ?: 2
+                val span = if (upper.contains("ALL")) 0 else {
+                    insideParens.flatMap { it.split(Regex("[\\s,]+")) }
+                        .mapNotNull { com.example.model.toLocalizedIntOrNull(it) }.firstOrNull() ?: 2
+                }
                 if (srcVars.isNotEmpty()) {
                     val res = DataManagementEngine.replaceMissingValues(
                         dataset = dataset,
@@ -570,6 +587,33 @@ object SyntaxEngine {
                     SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Ran RMV")
                 } else {
                     SyntaxRunStepResult(dataset, null, "Invalid RMV syntax")
+                }
+            }
+
+            upper.startsWith("CREATE DUMMY") || upper.startsWith("DUMMY VARIABLES") -> {
+                val vars = extractVarsAfter(raw, "VARIABLES").mapNotNull { dataset.getVariable(it)?.name }
+                val root = Regex("/ROOTNAME\\s*=\\s*([^/\\s]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.trim()
+                    ?: "dummy"
+                val refRaw = Regex("/REFERENCE\\s*=\\s*([^/]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.trim().orEmpty()
+                val (refMode, refVal) = when {
+                    refRaw.equals("FIRST", true) -> ExtendedDataTransformEngine.DummyReferenceMode.OMIT_FIRST to ""
+                    refRaw.equals("LAST", true) -> ExtendedDataTransformEngine.DummyReferenceMode.OMIT_LAST to ""
+                    refRaw.isNotEmpty() -> ExtendedDataTransformEngine.DummyReferenceMode.OMIT_SPECIFIED to refRaw.trim('\'', '"')
+                    else -> ExtendedDataTransformEngine.DummyReferenceMode.ALL_CATEGORIES to ""
+                }
+                if (vars.isNotEmpty()) {
+                    val res = ExtendedDataTransformEngine.runCreateDummyVariables(
+                        dataset = dataset,
+                        sourceVars = vars,
+                        rootNamesOrPrefix = root,
+                        referenceMode = refMode,
+                        referenceValue = refVal,
+                        options = options,
+                        syntaxUsed = block.text
+                    )
+                    SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Created dummy variables")
+                } else {
+                    SyntaxRunStepResult(dataset, null, "Invalid CREATE DUMMY VARIABLES syntax")
                 }
             }
 
@@ -785,8 +829,25 @@ object SyntaxEngine {
                 val byParts = mainPart.split(Regex("\\s+BY\\s+", RegexOption.IGNORE_CASE))
                 val deps = byParts[0].split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
                 val fac = byParts.getOrNull(1)?.trim()?.let { dataset.getVariable(it)?.name }
-                val ciMatch = Regex("CINTERVAL\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)
+                val idVar = Regex("/ID\\s*=\\s*(\\S+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.let { dataset.getVariable(it)?.name }
+                val ciMatch = Regex("CINTERVAL\\s*[(\\s=]+([0-9.]+)", RegexOption.IGNORE_CASE).find(raw)
                 val ciVal = com.example.model.toLocalizedDoubleOrNull(ciMatch?.groupValues?.get(1))?.let { (it / 100.0).coerceIn(0.5, 0.999) }
+                val plotSec = upper.substringAfter("/PLOT", "")
+                val hasPlotNone = plotSec.contains("NONE")
+                val spreadMode = when {
+                    upper.contains("SPREADLEVEL(1)") -> ExploreSpreadLevelMode.UNTRANSFORMED
+                    upper.contains("SPREADLEVEL(") -> ExploreSpreadLevelMode.TRANSFORMED
+                    upper.contains("SPREADLEVEL") -> ExploreSpreadLevelMode.POWER_ESTIMATION
+                    else -> ExploreSpreadLevelMode.NONE
+                }
+                val spreadTf = when {
+                    upper.contains("SPREADLEVEL(1/SQRT") -> ExploreTransformType.ONE_OVER_SQRT
+                    upper.contains("SPREADLEVEL(POWER") || upper.contains("SPREADLEVEL(SQRT") -> ExploreTransformType.SQRT
+                    upper.contains("SPREADLEVEL(RECIPROCAL") -> ExploreTransformType.RECIPROCAL
+                    upper.contains("SPREADLEVEL(SQUARE") -> ExploreTransformType.SQUARE
+                    upper.contains("SPREADLEVEL(CUBE") -> ExploreTransformType.CUBE
+                    else -> ExploreTransformType.NATURAL_LOG
+                }
                 if (deps.isEmpty()) SyntaxRunStepResult(dataset, null, "No valid variables for EXAMINE")
                 else SyntaxRunStepResult(
                     dataset,
@@ -794,13 +855,20 @@ object SyntaxEngine {
                         dataset = dataset,
                         depVarNames = deps,
                         factorVarName = fac,
-                        includeDescriptives = true,
-                        includeNormality = true,
-                        includeStemAndLeaf = true,
-                        includePlots = true,
+                        includeDescriptives = !upper.contains("/STATISTICS") || upper.contains("DESCRIPTIVES") || upper.contains("ALL"),
+                        includeNormality = !hasPlotNone && (!upper.contains("/PLOT") || upper.contains("NPPLOT")),
+                        includeStemAndLeaf = !hasPlotNone && (!upper.contains("/PLOT") || upper.contains("STEMLEAF")),
+                        includePlots = !hasPlotNone,
                         confidenceLevel = ciVal,
-                        includeMEstimators = upper.contains("MESTIMATORS"),
-                        includeOutliers = upper.contains("EXTREME"),
+                        includeMEstimators = upper.contains("MESTIMATORS") || upper.contains("ALL"),
+                        includeOutliers = upper.contains("EXTREME") || upper.contains("ALL"),
+                        labelCasesVar = idVar,
+                        displayMode = if (hasPlotNone) ExploreDisplayMode.STATISTICS else ExploreDisplayMode.BOTH,
+                        includePercentiles = upper.contains("PERCENTILES") || upper.contains("ALL"),
+                        boxplotMode = if (hasPlotNone) ExploreBoxplotMode.NONE else ExploreBoxplotMode.FACTOR_TOGETHER,
+                        includeHistogram = !hasPlotNone && upper.contains("HISTOGRAM"),
+                        spreadLevelMode = spreadMode,
+                        spreadTransform = spreadTf,
                         options = options,
                         syntaxUsed = block.text
                     ),
@@ -817,7 +885,28 @@ object SyntaxEngine {
 
             upper.startsWith("RELIABILITY") -> {
                 val vars = extractVarsAfter(raw, "VARIABLES").mapNotNull { dataset.getVariable(it)?.name }
-                val mdl = if (upper.contains("SPLIT")) ReliabilityModel.SPLIT_HALF else ReliabilityModel.ALPHA
+                val mdl = when {
+                    upper.contains("SPLIT") -> ReliabilityModel.SPLIT_HALF
+                    upper.contains("GUTTMAN") -> ReliabilityModel.GUTTMAN
+                    upper.contains("STRICT") -> ReliabilityModel.STRICT_PARALLEL
+                    upper.contains("PARALLEL") -> ReliabilityModel.PARALLEL
+                    else -> ReliabilityModel.ALPHA
+                }
+                val anovaMode = when {
+                    upper.contains("FRIEDMAN") -> ReliabilityAnovaMode.FRIEDMAN
+                    upper.contains("COCHRAN") -> ReliabilityAnovaMode.COCHRAN_Q
+                    upper.contains("ANOVA") -> ReliabilityAnovaMode.F_TEST
+                    else -> ReliabilityAnovaMode.NONE
+                }
+                val iccModel = when {
+                    upper.contains("ONEWAY") -> IccModel.ONEWAY_RANDOM
+                    upper.contains("TWOWAY_RANDOM") || upper.contains("RANDOM") -> IccModel.TWOWAY_RANDOM
+                    else -> IccModel.TWOWAY_MIXED
+                }
+                val iccType = if (upper.contains("ABSOLUTE")) IccType.ABSOLUTE_AGREEMENT else IccType.CONSISTENCY
+                val iccCin = Regex("CIN\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.let { com.example.model.toLocalizedDoubleOrNull(it) }
+                val iccTestVal = Regex("TESTVAL\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.let { com.example.model.toLocalizedDoubleOrNull(it) } ?: 0.0
+                val scaleLabel = Regex("/SCALE\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.trim('\'', '"', ' ')?.takeUnless { it.equals("ALL VARIABLES", true) }.orEmpty()
                 if (vars.size < 2) SyntaxRunStepResult(dataset, null, "Need >=2 variables for RELIABILITY")
                 else SyntaxRunStepResult(
                     dataset,
@@ -825,11 +914,26 @@ object SyntaxEngine {
                         dataset = dataset,
                         itemNames = vars,
                         model = mdl,
-                        scaleIfDeleted = true,
+                        scaleIfDeleted = upper.contains("TOTAL") || !upper.contains("/SUMMARY"),
                         interItemCorr = upper.contains("CORR"),
-                        summaryItemStats = true,
+                        summaryItemStats = upper.contains("/SUMMARY"),
+                        alpha = iccCin?.let { (1.0 - it / 100.0).coerceIn(0.001, 0.5) },
                         includeIcc = upper.contains("/ICC"),
-                        includeAnovaTable = upper.contains("ANOVA"),
+                        includeAnovaTable = anovaMode != ReliabilityAnovaMode.NONE,
+                        scaleLabel = scaleLabel,
+                        descriptivesItem = upper.contains("DESCRIPTIVES"),
+                        descriptivesScale = upper.contains("SCALE") || !upper.contains("/STATISTICS"),
+                        interItemCovariances = upper.contains("COV"),
+                        summaryMeans = upper.contains("MEANS"),
+                        summaryVariances = upper.contains("VARIANCE"),
+                        summaryCovariances = upper.contains("/SUMMARY") && upper.contains("COV"),
+                        summaryCorrelations = upper.contains("/SUMMARY") && upper.contains("CORR"),
+                        anovaMode = anovaMode,
+                        hotellingT2 = upper.contains("HOTELLING"),
+                        tukeyAdditivity = upper.contains("TUKEY"),
+                        iccModel = iccModel,
+                        iccType = iccType,
+                        iccTestValue = iccTestVal,
                         options = options,
                         syntaxUsed = block.text
                     ),
@@ -870,6 +974,11 @@ object SyntaxEngine {
                         val left = sides.getOrNull(0)?.trim()?.split(Regex("\\s+"))?.mapNotNull { dataset.getVariable(it)?.name }.orEmpty()
                         val right = sides.getOrNull(1)?.trim()?.split(Regex("\\s+"))?.mapNotNull { dataset.getVariable(it)?.name }.orEmpty()
                         val pairs = left.zip(right)
+                        val esStd = when {
+                            upper.contains("AVERAGE") || upper.contains("AVOID") || upper.contains("AVG") -> PairedEffectSizeStandardizer.AVERAGE_OF_VARIANCES
+                            upper.contains("CORRECTED") -> PairedEffectSizeStandardizer.CORRECTED_SD_DIFFERENCE
+                            else -> PairedEffectSizeStandardizer.SD_DIFFERENCE
+                        }
                         if (pairs.isNotEmpty()) {
                             SyntaxRunStepResult(
                                 dataset,
@@ -877,7 +986,9 @@ object SyntaxEngine {
                                     dataset = dataset,
                                     pairs = pairs,
                                     confidenceLevel = ciVal,
+                                    includeEffectSizes = !upper.contains("DISPLAY(FALSE)"),
                                     excludeListwise = if (upper.contains("/MISSING")) listwise else null,
+                                    effectSizeStandardizer = esStd,
                                     options = options,
                                     syntaxUsed = block.text
                                 ),
@@ -915,11 +1026,15 @@ object SyntaxEngine {
                 val postHocs = buildSet {
                     if (upper.contains("TUKEY")) add(PostHocMethod.TUKEY)
                     if (upper.contains("BONFERRONI")) add(PostHocMethod.BONFERRONI)
+                    if (upper.contains("SIDAK")) add(PostHocMethod.SIDAK)
                     if (upper.contains("LSD")) add(PostHocMethod.LSD)
                     if (upper.contains("SCHEFFE")) add(PostHocMethod.SCHEFFE)
+                    if (upper.contains("SNK")) add(PostHocMethod.SNK)
                     if (upper.contains("DUNCAN")) add(PostHocMethod.DUNCAN)
                     if (upper.contains("GAMES")) add(PostHocMethod.GAMES_HOWELL)
                     if (upper.contains("TAMHANE") || Regex("\\bT2\\b").containsMatchIn(upper)) add(PostHocMethod.TAMHANE_T2)
+                    if (upper.contains("DUNNETT_T3") || Regex("\\bT3\\b").containsMatchIn(upper)) add(PostHocMethod.DUNNETT_T3)
+                    if (upper.contains("DUNNETT_C") || Regex("\\bDUNNETTC\\b").containsMatchIn(upper)) add(PostHocMethod.DUNNETT_C)
                 }
                 if (deps.isNotEmpty() && fac != null) {
                     SyntaxRunStepResult(
@@ -1053,19 +1168,32 @@ object SyntaxEngine {
                 }
             }
 
-            upper.startsWith("CORRELATIONS") -> {
+            upper.startsWith("CORRELATIONS") || upper.startsWith("NONPAR CORR") -> {
                 val vars = extractVarsAfter(raw, "VARIABLES").mapNotNull { dataset.getVariable(it)?.name }
+                val coefs = buildSet {
+                    if (upper.contains("PEARSON") || (!upper.contains("SPEARMAN") && !upper.contains("KENDALL"))) add(CorrCoefficient.PEARSON)
+                    if (upper.contains("SPEARMAN")) add(CorrCoefficient.SPEARMAN)
+                    if (upper.contains("KENDALL")) add(CorrCoefficient.KENDALL)
+                }
+                val ciLvl = Regex("CILEVEL\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+                    ?.let { com.example.model.toLocalizedDoubleOrNull(it) }?.let { if (it > 1.0) it / 100.0 else it }
                 if (vars.size >= 2) {
                     SyntaxRunStepResult(
                         dataset,
                         InferentialAndScaleEngine.runBivariateCorrelation(
                             dataset = dataset,
                             varNames = vars,
-                            coefficients = setOf(CorrCoefficient.PEARSON),
+                            coefficients = coefs,
                             twoTailed = !upper.contains("ONETAIL"),
                             flagSignificant = !upper.contains("NOSIG"),
+                            excludeListwise = if (upper.contains("LISTWISE")) true else null,
                             includeDescriptives = upper.contains("DESCRIPTIVES"),
                             includeCovariances = upper.contains("XPROD"),
+                            showLowerTriangleOnly = upper.contains("LOWER"),
+                            showDiagonal = !upper.contains("NODIAG"),
+                            estimateConfidenceIntervals = upper.contains("/CI"),
+                            ciLevel = ciLvl,
+                            pearsonBiasAdjustment = upper.contains("BIAS"),
                             options = options,
                             syntaxUsed = block.text
                         ),
@@ -1099,11 +1227,12 @@ object SyntaxEngine {
 
             upper.startsWith("REGRESSION") -> {
                 val dep = Regex("/DEPENDENT\\s+(\\S+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.let { dataset.getVariable(it)?.name }
-                val methRegex = Regex("/METHOD\\s*=\\s*(ENTER|STEPWISE|FORWARD|BACKWARD)\\s+([^/]+)", RegexOption.IGNORE_CASE)
+                val methRegex = Regex("/METHOD\\s*=\\s*(ENTER|STEPWISE|REMOVE|FORWARD|BACKWARD)\\s+([^/]+)", RegexOption.IGNORE_CASE)
                 val matches = methRegex.findAll(raw).toList()
                 val blocks = matches.map { m -> m.groupValues[2].trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name } }.filter { it.isNotEmpty() }
                 val meth = when {
                     upper.contains("STEPWISE") -> RegressionMethod.STEPWISE
+                    upper.contains("REMOVE") -> RegressionMethod.REMOVE
                     upper.contains("FORWARD") -> RegressionMethod.FORWARD
                     upper.contains("BACKWARD") -> RegressionMethod.BACKWARD
                     else -> RegressionMethod.ENTER
@@ -1121,10 +1250,20 @@ object SyntaxEngine {
                 val saveCfg = LinearRegressionSaveConfig(
                     saveUnstdPred = Regex("\\bPRED\\b").containsMatchIn(savePart),
                     saveStdPred = savePart.contains("ZPRED"),
+                    saveAdjPred = savePart.contains("ADJPRED"),
+                    saveSeMeanPred = savePart.contains("SEPRED"),
                     saveUnstdResid = Regex("\\bRESID\\b").containsMatchIn(savePart),
                     saveStdResid = savePart.contains("ZRESID"),
+                    saveStudentizedResid = savePart.contains("SRESID"),
+                    saveDeletedResid = savePart.contains("DRESID"),
+                    saveStudDeletedResid = savePart.contains("SDRESID"),
+                    saveMahalanobis = savePart.contains("MAHAL"),
                     saveCooks = savePart.contains("COOK"),
-                    saveLeverage = savePart.contains("LEVER")
+                    saveLeverage = savePart.contains("LEVER"),
+                    saveDfBeta = savePart.contains("DFBETA"),
+                    saveSdfBeta = savePart.contains("SDBETA"),
+                    saveDfFit = savePart.contains("DFFIT"),
+                    saveSdfFit = savePart.contains("SDFIT")
                 )
                 if (dep != null && blocks.isNotEmpty()) {
                     val res = MultivariateAndRegressionEngine.runLinearRegressionWithSave(
@@ -1142,10 +1281,15 @@ object SyntaxEngine {
                         includeConstant = !upper.contains("NOORIGIN") && !upper.contains("/ORIGIN"),
                         includeDescriptives = upper.contains("DESCRIPTIVES"),
                         includePartPartial = upper.contains("ZPP"),
-                        includeResidualPlots = upper.contains("HIST") || upper.contains("SCATTERPLOT"),
+                        includeResidualPlots = upper.contains("HIST") || upper.contains("SCATTERPLOT") || upper.contains("NORMPROB"),
                         includeCasewiseOutliers = upper.contains("CASEWISE"),
                         missingMode = missingMode,
                         saveConfig = saveCfg,
+                        includeCovarianceMatrix = upper.contains("BCOV"),
+                        includeCollinearityDiagnostics = upper.contains("COLLIN"),
+                        includeScatterZresidZpred = upper.contains("SCATTERPLOT"),
+                        includeHistPlot = upper.contains("HIST"),
+                        includeNormalPpPlot = upper.contains("NORMPROB"),
                         options = options,
                         syntaxUsed = block.text
                     )
@@ -1239,7 +1383,27 @@ object SyntaxEngine {
                     upper.contains("NOROTATE") -> FactorRotation.NONE
                     else -> FactorRotation.VARIMAX
                 }
+                val extMethod = when {
+                    upper.contains("/EXTRACTION PAF") || upper.contains("/EXTRACTION=PAF") -> FactorExtractionMethod.PAF
+                    upper.contains("/EXTRACTION ML") || upper.contains("/EXTRACTION=ML") -> FactorExtractionMethod.ML
+                    else -> FactorExtractionMethod.PCA
+                }
+                val analyzeMat = if (upper.contains("COVARIANCE")) FactorAnalyzeMatrix.COVARIANCE else FactorAnalyzeMatrix.CORRELATION
+                val missMode = when {
+                    upper.contains("PAIRWISE") -> FactorMissingMode.PAIRWISE
+                    upper.contains("MEANSUB") -> FactorMissingMode.MEANSUB
+                    else -> FactorMissingMode.LISTWISE
+                }
+                val scoreMethod = when {
+                    upper.contains("BART") -> FactorScoreMethod.BARTLETT
+                    Regex("\\bAR\\b").containsMatchIn(upper) -> FactorScoreMethod.ANDERSON_RUBIN
+                    else -> FactorScoreMethod.REGRESSION
+                }
+                val selMatch = Regex("/SELECT\\s*=\\s*(\\S+)\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)
+                val selVar = selMatch?.groupValues?.get(1)?.let { dataset.getVariable(it)?.name }
+                val selVal = selMatch?.groupValues?.get(2)?.trim()
                 val fixN = com.example.model.toLocalizedIntOrNull(Regex("FACTORS\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1))
+                val minEig = com.example.model.toLocalizedDoubleOrNull(Regex("MINEIGEN\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)) ?: 1.0
                 val saveScores = upper.contains("/SAVE")
                 if (vars.size >= 2) {
                     val res = MultivariateAndRegressionEngine.runFactorAnalysisWithSave(
@@ -1250,10 +1414,24 @@ object SyntaxEngine {
                         suppressBelow = 0.3,
                         sortBySize = true,
                         includeScreePlot = true,
-                        includeDescriptives = upper.contains("INITIAL") || upper.contains("UNIVARIATE"),
-                        includeKmoBartlett = true,
-                        eigenCutoff = 1.0,
+                        includeDescriptives = upper.contains("UNIVARIATE"),
+                        includeKmoBartlett = upper.contains("KMO") || !upper.contains("/PRINT"),
+                        eigenCutoff = minEig,
                         saveFactorScores = saveScores,
+                        extractionMethod = extMethod,
+                        analyzeMatrix = analyzeMat,
+                        includeLoadingPlot = upper.contains("/PLOT") && upper.contains("ROTATION"),
+                        includeCorrCoefficients = upper.contains("CORRELATION"),
+                        includeCorrSigLevels = upper.contains("SIG"),
+                        includeDeterminant = upper.contains("DET"),
+                        includeInverse = upper.contains("INV"),
+                        includeReproduced = upper.contains("REPR"),
+                        includeAntiImage = upper.contains("AIC"),
+                        scoreMethod = scoreMethod,
+                        displayFactorScoreMatrix = upper.contains("FSCORE"),
+                        missingMode = missMode,
+                        selectionVar = selVar,
+                        selectionValue = selVal,
                         options = options,
                         syntaxUsed = block.text
                     )

@@ -83,6 +83,7 @@ data class AppStrings(
     val transformRankCases: String,
     val transformReplaceMissing: String,
     val transformVisualBinning: String,
+    val transformCreateDummyVariables: String,
     val transformDateTimeWizard: String,
     val transformRng: String,
     val analyzeSubDescriptive: String,
@@ -246,18 +247,7 @@ data class AppStrings(
     val filePathUnsavedMemory: String,
     // Outline Collapse / Expand
     val outlineCollapseAll: String,
-    val outlineExpandAll: String,
-    // Research Workflow Wizard
-    val analyzeResearchWorkflowWizard: String,
-    val wizardTitle: String,
-    val wizardSubtitle: String,
-    val wizardStepOutlineLabel: String,
-    val wizardStepExternalLabel: String,
-    val wizardAddExternalFiles: String,
-    val wizardAuditBtn: String,
-    val wizardGenerateBtn: String,
-    val wizardNoSourcesMsg: String,
-    val wizardMemoryOnlyNote: String
+    val outlineExpandAll: String
 )
 
 val EnglishStrings = AppStrings(
@@ -331,6 +321,7 @@ val EnglishStrings = AppStrings(
     transformRankCases = "Rank Cases...",
     transformReplaceMissing = "Replace Missing Values...",
     transformVisualBinning = "Visual Binning...",
+    transformCreateDummyVariables = "Create Dummy Variables...",
     transformDateTimeWizard = "Date and Time Wizard...",
     transformRng = "Random Number Generators...",
     analyzeSubDescriptive = "Descriptive Statistics",
@@ -525,17 +516,7 @@ val EnglishStrings = AppStrings(
     filePathCopyPath = "Copy Path",
     filePathUnsavedMemory = "Unsaved in-memory / bundled sample dataset",
     outlineCollapseAll = "Collapse All",
-    outlineExpandAll = "Expand All",
-    analyzeResearchWorkflowWizard = "Research Workflow Wizard...",
-    wizardTitle = "Research Workflow Wizard",
-    wizardSubtitle = "In-memory audit, extraction, cross-matching & evidence-based synthesis",
-    wizardStepOutlineLabel = "A. Select Outline Outputs",
-    wizardStepExternalLabel = "B. External Files (TXT / Word / Excel / CSV / HTML / RTF)",
-    wizardAddExternalFiles = "Add TXT / Word / Excel / CSV / HTML / RTF...",
-    wizardAuditBtn = "Audit Compatibility",
-    wizardGenerateBtn = "Generate Synthesis Report",
-    wizardNoSourcesMsg = "Select at least one Outline output or attach an external report file.",
-    wizardMemoryOnlyNote = "Runs strictly in memory. Never modifies the active Dataset or creates persistent database records."
+    outlineExpandAll = "Expand All"
 )
 
 val PersianStrings = AppStrings(
@@ -609,6 +590,7 @@ val PersianStrings = AppStrings(
     transformRankCases = "رتبه‌بندی مشاهدات (Rank Cases)...",
     transformReplaceMissing = "جایگزینی مقادیر گمشده...",
     transformVisualBinning = "دسته‌بندی بصری (Visual Binning)...",
+    transformCreateDummyVariables = "ایجاد متغیرهای ساختگی (Dummy)...",
     transformDateTimeWizard = "ویزارد تاریخ و زمان...",
     transformRng = "مولد اعداد تصادفی (Seed RNG)...",
     analyzeSubDescriptive = "آمار توصیفی (Descriptive)",
@@ -803,17 +785,7 @@ val PersianStrings = AppStrings(
     filePathCopyPath = "کپی مسیر",
     filePathUnsavedMemory = "فایل نمونه / ذخیره‌نشده در حافظه موقت",
     outlineCollapseAll = "بستن همه",
-    outlineExpandAll = "باز کردن همه",
-    analyzeResearchWorkflowWizard = "ویزارد جریان پژوهش (Research Workflow)...",
-    wizardTitle = "ویزارد هوشمند جریان پژوهش",
-    wizardSubtitle = "بررسی انطباق، استخراج، تطبیق و تفسیر مستند خروجی‌ها و گزارش‌ها (کاملاً در حافظه)",
-    wizardStepOutlineLabel = "الف. انتخاب خروجی‌های Outline",
-    wizardStepExternalLabel = "ب. فایل‌های خارجی (TXT / Word / Excel / CSV / HTML / RTF)",
-    wizardAddExternalFiles = "افزودن فایل TXT / Word / Excel / CSV / HTML / RTF...",
-    wizardAuditBtn = "بررسی انطباق با Dataset",
-    wizardGenerateBtn = "تولید گزارش تلفیقی پژوهش",
-    wizardNoSourcesMsg = "حداقل یک خروجی از Outline انتخاب کنید یا یک فایل گزارش خارجی بیفزایید.",
-    wizardMemoryOnlyNote = "پردازش کاملاً در حافظه انجام می‌شود؛ بدون تغییر Dataset فعال و بدون ثبت دائمی در پایگاه داده."
+    outlineExpandAll = "باز کردن همه"
 )
 
 fun stringsFor(lang: AppLanguage): AppStrings = when (lang) {

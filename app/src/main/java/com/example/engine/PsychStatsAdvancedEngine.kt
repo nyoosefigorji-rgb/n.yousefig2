@@ -681,7 +681,7 @@ object PsychStatsAdvancedEngine {
                             for (j in 0 until gCount) {
                                 if (i == j) continue
                                 val diff = lvlMeans[i] - lvlMeans[j]
-                                val isUnequalVar = method == PostHocMethod.GAMES_HOWELL || method == PostHocMethod.TAMHANE_T2
+                                val isUnequalVar = !method.equalVariancesAssumed
                                 val sePair = if (isUnequalVar) {
                                     sqrt(lvlVars[i] / lvlNs[i] + lvlVars[j] / lvlNs[j]).coerceAtLeast(1e-12)
                                 } else {
@@ -696,18 +696,19 @@ object PsychStatsAdvancedEngine {
                                 val pAdj = when (method) {
                                     PostHocMethod.LSD -> rawP
                                     PostHocMethod.BONFERRONI -> (rawP * numPairs).coerceAtMost(1.0)
-                                    PostHocMethod.TAMHANE_T2 -> (1.0 - (1.0 - rawP).pow(numPairs.toDouble())).coerceIn(rawP, 1.0)
+                                    PostHocMethod.SIDAK, PostHocMethod.TAMHANE_T2, PostHocMethod.DUNNETT_T3 ->
+                                        (1.0 - (1.0 - rawP).pow(numPairs.toDouble())).coerceIn(rawP, 1.0)
                                     PostHocMethod.SCHEFFE -> ProbabilityDistributions.pValueF((tPair * tPair) / (gCount - 1), (gCount - 1).toDouble(), dfError.toDouble())
-                                    PostHocMethod.TUKEY, PostHocMethod.GAMES_HOWELL -> {
+                                    PostHocMethod.TUKEY, PostHocMethod.GAMES_HOWELL, PostHocMethod.DUNNETT_C -> {
                                         val pBase = ProbabilityDistributions.pValueF(tPair * tPair, 1.0, dfPair)
                                         (1.0 - (1.0 - pBase).pow(max(1.0, numPairs * 0.72))).coerceIn(rawP, 1.0)
                                     }
-                                    PostHocMethod.DUNCAN -> (1.0 - (1.0 - rawP).pow(max(1.0, gCount * 0.65))).coerceIn(rawP, 1.0)
+                                    PostHocMethod.SNK, PostHocMethod.DUNCAN -> (1.0 - (1.0 - rawP).pow(max(1.0, gCount * 0.65))).coerceIn(rawP, 1.0)
                                 }
                                 val star = if (pAdj < cleanAlpha) "*" else ""
                                 val mult = when (method) {
                                     PostHocMethod.BONFERRONI -> ProbabilityDistributions.tCritical(dfPair, cleanAlpha / numPairs.coerceAtLeast(1))
-                                    PostHocMethod.TAMHANE_T2 -> {
+                                    PostHocMethod.SIDAK, PostHocMethod.TAMHANE_T2, PostHocMethod.DUNNETT_T3 -> {
                                         val sidakAlpha = (1.0 - (1.0 - cleanAlpha).pow(1.0 / numPairs.coerceAtLeast(1))).coerceIn(1e-6, 0.5)
                                         ProbabilityDistributions.tCritical(dfPair, sidakAlpha)
                                     }

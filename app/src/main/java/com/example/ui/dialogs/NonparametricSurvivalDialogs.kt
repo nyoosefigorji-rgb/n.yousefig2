@@ -32,10 +32,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.testTag
+import com.example.engine.ExploreBoxplotMode
+import com.example.engine.ExploreDisplayMode
+import com.example.engine.ExploreSpreadLevelMode
+import com.example.engine.ExploreTransformType
 import com.example.model.AppOptions
 import com.example.model.Dataset
 import com.example.model.toLocalizedDoubleOrNull
 import java.util.Locale
+
+data class ExploreUiConfig(
+    val depVars: List<String>,
+    val factorVar: String?,
+    val labelCasesVar: String?,
+    val displayMode: ExploreDisplayMode,
+    val includeDescriptives: Boolean,
+    val confidenceLevel: Double,
+    val includeMEstimators: Boolean,
+    val includeOutliers: Boolean,
+    val includePercentiles: Boolean,
+    val boxplotMode: ExploreBoxplotMode,
+    val includeStemAndLeaf: Boolean,
+    val includeHistogram: Boolean,
+    val includeNormality: Boolean,
+    val spreadLevelMode: ExploreSpreadLevelMode,
+    val spreadTransform: ExploreTransformType
+)
 
 private enum class ExploreSub { NONE, STATISTICS, PLOTS }
 
@@ -44,19 +67,28 @@ fun ExploreDialog(
     dataset: Dataset,
     options: AppOptions,
     onDismiss: () -> Unit,
-    onRun: (List<String>, String?, Boolean, Boolean, Boolean, Boolean, Double, Boolean, Boolean) -> Unit,
+    onRun: (ExploreUiConfig) -> Unit,
     onPasteSyntax: (String) -> Unit
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
     var depVars by remember { mutableStateOf(listOf<String>()) }
     var factorVar by remember { mutableStateOf<String?>(null) }
+    var labelCasesVar by remember { mutableStateOf<String?>(null) }
+    var displayMode by remember { mutableStateOf(ExploreDisplayMode.BOTH) }
+
     var incDesc by remember { mutableStateOf(true) }
-    var incNorm by remember { mutableStateOf(true) }
-    var incStem by remember { mutableStateOf(true) }
-    var incPlots by remember { mutableStateOf(true) }
     var ciLevel by remember(options.defaultAlpha) { mutableStateOf(1.0 - options.defaultAlpha) }
     var incMEstimators by remember { mutableStateOf(false) }
-    var incOutliers by remember { mutableStateOf(true) }
+    var incOutliers by remember { mutableStateOf(false) }
+    var incPercentiles by remember { mutableStateOf(false) }
+
+    var boxplotMode by remember { mutableStateOf(ExploreBoxplotMode.FACTOR_TOGETHER) }
+    var incStem by remember { mutableStateOf(true) }
+    var incHistogram by remember { mutableStateOf(false) }
+    var incNorm by remember { mutableStateOf(false) }
+    var spreadLevelMode by remember { mutableStateOf(ExploreSpreadLevelMode.NONE) }
+    var spreadTransform by remember { mutableStateOf(ExploreTransformType.NATURAL_LOG) }
+
     var activeSub by remember { mutableStateOf(ExploreSub.NONE) }
 
     SpssDialogShell(
@@ -64,27 +96,64 @@ fun ExploreDialog(
         subtitle = "Analyze > Descriptive Statistics > Explore...",
         onDismiss = onDismiss,
         okEnabled = depVars.isNotEmpty(),
-        onOk = { onRun(depVars, factorVar, incDesc, incNorm, incStem, incPlots, ciLevel, incMEstimators, incOutliers) },
+        onOk = {
+            onRun(
+                ExploreUiConfig(
+                    depVars = depVars,
+                    factorVar = factorVar,
+                    labelCasesVar = labelCasesVar,
+                    displayMode = displayMode,
+                    includeDescriptives = incDesc,
+                    confidenceLevel = ciLevel,
+                    includeMEstimators = incMEstimators,
+                    includeOutliers = incOutliers,
+                    includePercentiles = incPercentiles,
+                    boxplotMode = boxplotMode,
+                    includeStemAndLeaf = incStem,
+                    includeHistogram = incHistogram,
+                    includeNormality = incNorm,
+                    spreadLevelMode = spreadLevelMode,
+                    spreadTransform = spreadTransform
+                )
+            )
+        },
         onPaste = {
             val byClause = if (factorVar != null) " BY $factorVar" else ""
+            val idClause = if (labelCasesVar != null) "\n  /ID=$labelCasesVar" else ""
             val statToks = buildList {
                 if (incDesc) add("DESCRIPTIVES")
                 if (incMEstimators) add("MESTIMATORS")
                 if (incOutliers) add("EXTREME")
+                if (incPercentiles) add("PERCENTILES")
             }.ifEmpty { listOf("NONE") }.joinToString(" ")
             val plotToks = buildList {
-                if (incPlots) add("BOXPLOT")
+                when (boxplotMode) {
+                    ExploreBoxplotMode.FACTOR_TOGETHER -> add("BOXPLOT")
+                    ExploreBoxplotMode.DEPENDENTS_TOGETHER -> add("BOXPLOT")
+                    ExploreBoxplotMode.NONE -> {}
+                }
                 if (incStem) add("STEMLEAF")
+                if (incHistogram) add("HISTOGRAM")
                 if (incNorm) add("NPPLOT")
+                when (spreadLevelMode) {
+                    ExploreSpreadLevelMode.POWER_ESTIMATION -> add("SPREADLEVEL")
+                    ExploreSpreadLevelMode.TRANSFORMED -> add("SPREADLEVEL(${spreadTransform.syntaxKeyword})")
+                    ExploreSpreadLevelMode.UNTRANSFORMED -> add("SPREADLEVEL(1)")
+                    ExploreSpreadLevelMode.NONE -> {}
+                }
             }.ifEmpty { listOf("NONE") }.joinToString(" ")
             onPasteSyntax(
-                "EXAMINE VARIABLES=${depVars.joinToString(" ")}$byClause\n  /PLOT $plotToks\n  /STATISTICS $statToks\n  /CINTERVAL ${String.format(Locale.US, "%.1f", ciLevel * 100.0)}."
+                "EXAMINE VARIABLES=${depVars.joinToString(" ")}$byClause$idClause\n  /PLOT $plotToks\n  /STATISTICS $statToks\n  /CINTERVAL ${String.format(Locale.US, "%.1f", ciLevel * 100.0)}\n  /MISSING LISTWISE\n  /NOTOTAL."
             )
         },
         onReset = {
-            depVars = emptyList(); factorVar = null
-            incDesc = true; incNorm = true; incStem = true; incPlots = true
-            ciLevel = 1.0 - options.defaultAlpha; incMEstimators = false; incOutliers = true
+            depVars = emptyList(); factorVar = null; labelCasesVar = null
+            displayMode = ExploreDisplayMode.BOTH
+            incDesc = true; incNorm = false; incStem = true; incHistogram = false
+            boxplotMode = ExploreBoxplotMode.FACTOR_TOGETHER
+            ciLevel = 1.0 - options.defaultAlpha; incMEstimators = false; incOutliers = false; incPercentiles = false
+            spreadLevelMode = ExploreSpreadLevelMode.NONE
+            spreadTransform = ExploreTransformType.NATURAL_LOG
         }
     ) {
         MultiVariableTransferBox(
@@ -101,17 +170,42 @@ fun ExploreDialog(
             selectedName = factorVar,
             allowNone = true
         ) { factorVar = it }
+        Spacer(Modifier.height(6.dp))
+        SingleVariableSelector(
+            label = "Label Cases by (Optional):",
+            variables = dataset.variables.filterNot { it.name in depVars },
+            selectedName = labelCasesVar,
+            allowNone = true
+        ) { labelCasesVar = it }
+        Spacer(Modifier.height(8.dp))
+        Text("Display", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            ExploreDisplayMode.entries.forEach { mode ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { displayMode = mode }
+                        .testTag("explore_display_${mode.name.lowercase(Locale.US)}")
+                ) {
+                    RadioButton(selected = displayMode == mode, onClick = { displayMode = mode })
+                    Text(mode.label, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SpssSubDialogButton(
                 label = "Statistics...",
                 badge = "${(ciLevel * 100.0).toInt()}%",
+                enabled = displayMode != ExploreDisplayMode.PLOTS,
                 onClick = { activeSub = ExploreSub.STATISTICS },
                 modifier = Modifier.weight(1f),
                 testTag = "explore_statistics_btn"
             )
             SpssSubDialogButton(
                 label = "Plots...",
+                enabled = displayMode != ExploreDisplayMode.STATISTICS,
                 onClick = { activeSub = ExploreSub.PLOTS },
                 modifier = Modifier.weight(1f),
                 testTag = "explore_plots_btn"
@@ -124,39 +218,80 @@ fun ExploreDialog(
             var dDesc by remember(incDesc) { mutableStateOf(incDesc) }
             var dM by remember(incMEstimators) { mutableStateOf(incMEstimators) }
             var dOut by remember(incOutliers) { mutableStateOf(incOutliers) }
+            var dPct by remember(incPercentiles) { mutableStateOf(incPercentiles) }
             var dAlpha by remember(ciLevel) { mutableStateOf(1.0 - ciLevel) }
             SpssSubDialog(
                 title = "Explore: Statistics",
                 onDismiss = { activeSub = ExploreSub.NONE },
                 onContinue = {
-                    incDesc = dDesc; incMEstimators = dM; incOutliers = dOut
+                    incDesc = dDesc; incMEstimators = dM; incOutliers = dOut; incPercentiles = dPct
                     ciLevel = (1.0 - dAlpha).coerceIn(0.50, 0.999)
                     activeSub = ExploreSub.NONE
                 }
             ) {
-                DialogCheckboxRow("Descriptives (Mean, CI, 5% Trimmed, Median, IQR, Skewness, Kurtosis)", dDesc) { dDesc = it }
+                DialogCheckboxRow("Descriptives", dDesc) { dDesc = it }
                 if (dDesc) {
                     SpssAlphaCiSelector(alpha = dAlpha, onAlphaChange = { dAlpha = it }, showAsConfidence = true)
                 }
-                DialogCheckboxRow("M-estimators (Huber's, Tukey's Biweight)", dM) { dM = it }
-                DialogCheckboxRow("Outliers (5 highest & 5 lowest extreme values)", dOut) { dOut = it }
+                DialogCheckboxRow("M-estimators", dM) { dM = it }
+                DialogCheckboxRow("Outliers", dOut) { dOut = it }
+                DialogCheckboxRow("Percentiles", dPct) { dPct = it }
             }
         }
         ExploreSub.PLOTS -> {
-            var dPlots by remember(incPlots) { mutableStateOf(incPlots) }
+            var dBox by remember(boxplotMode) { mutableStateOf(boxplotMode) }
             var dStem by remember(incStem) { mutableStateOf(incStem) }
+            var dHist by remember(incHistogram) { mutableStateOf(incHistogram) }
             var dNorm by remember(incNorm) { mutableStateOf(incNorm) }
+            var dSpread by remember(spreadLevelMode) { mutableStateOf(spreadLevelMode) }
+            var dTrans by remember(spreadTransform) { mutableStateOf(spreadTransform) }
             SpssSubDialog(
                 title = "Explore: Plots",
                 onDismiss = { activeSub = ExploreSub.NONE },
                 onContinue = {
-                    incPlots = dPlots; incStem = dStem; incNorm = dNorm
+                    boxplotMode = dBox; incStem = dStem; incHistogram = dHist; incNorm = dNorm
+                    spreadLevelMode = dSpread; spreadTransform = dTrans
                     activeSub = ExploreSub.NONE
                 }
             ) {
-                DialogCheckboxRow("Boxplot / Histogram plots", dPlots) { dPlots = it }
-                DialogCheckboxRow("Stem-and-Leaf display", dStem) { dStem = it }
-                DialogCheckboxRow("Normality plots with tests (Shapiro-Wilk & K-S)", dNorm) { dNorm = it }
+                Text("Boxplots", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                ExploreBoxplotMode.entries.forEach { m ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { dBox = m }
+                    ) {
+                        RadioButton(selected = dBox == m, onClick = { dBox = m })
+                        Text(m.label, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                Text("Descriptive", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                DialogCheckboxRow("Stem-and-leaf", dStem) { dStem = it }
+                DialogCheckboxRow("Histogram", dHist) { dHist = it }
+                DialogCheckboxRow("Normality plots with tests", dNorm) { dNorm = it }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                Text("Spread vs. Level with Levene Test", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                ExploreSpreadLevelMode.entries.forEach { sm ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { dSpread = sm }
+                    ) {
+                        RadioButton(selected = dSpread == sm, onClick = { dSpread = sm })
+                        Text(sm.label, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (dSpread == ExploreSpreadLevelMode.TRANSFORMED) {
+                    Text("Power transformation:", style = MaterialTheme.typography.labelSmall)
+                    ExploreTransformType.entries.forEach { tr ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { dTrans = tr }
+                        ) {
+                            RadioButton(selected = dTrans == tr, onClick = { dTrans = tr })
+                            Text(tr.label, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
             }
         }
         ExploreSub.NONE -> {}

@@ -80,15 +80,18 @@ object DataManagementEngine {
         span: Int = 2,
         createNewVariables: Boolean = true,
         options: AppOptions,
-        syntaxUsed: String
+        syntaxUsed: String,
+        customNamePrefix: String? = null
     ): ProcedureWithDatasetResult {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val n = dataset.cases.size
+        val effSpan = if (span <= 0) Int.MAX_VALUE else span
         var currentVars = dataset.variables.toMutableList()
         val columnUpdates = HashMap<String, Array<String>>()
         val summaryRecords = mutableListOf<PivotRecord>()
+        val customNames = customNamePrefix?.split(Regex("[\\s,;]+"))?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
 
-        varNames.mapNotNull { dataset.getVariable(it) }.forEach { srcVar ->
+        varNames.mapNotNull { dataset.getVariable(it) }.forEachIndexed { vIdx, srcVar ->
             val values = DoubleArray(n) { Double.NaN }
             for (i in 0 until n) {
                 EngineCancellation.checkInterrupt(i)
@@ -99,7 +102,7 @@ object DataManagementEngine {
             }
 
             val validIndices = (0 until n).filter { !values[it].isNaN() }
-            if (validIndices.isEmpty()) return@forEach
+            if (validIndices.isEmpty()) return@forEachIndexed
 
             val seriesMean = validIndices.map { values[it] }.average()
             // Linear trend coefficients y = a + b * i
@@ -126,9 +129,9 @@ object DataManagementEngine {
                     replacedCount++
                     val rep: Double = when (method) {
                         MissingReplaceMethod.SERIES_MEAN -> seriesMean
-                        MissingReplaceMethod.NEARBY_MEAN -> nearbyValues(values, i, span).ifEmpty { listOf(seriesMean) }.average()
+                        MissingReplaceMethod.NEARBY_MEAN -> nearbyValues(values, i, effSpan).ifEmpty { listOf(seriesMean) }.average()
                         MissingReplaceMethod.NEARBY_MEDIAN -> {
-                            val nb = nearbyValues(values, i, span).sorted()
+                            val nb = nearbyValues(values, i, effSpan).sorted()
                             if (nb.isEmpty()) seriesMean
                             else if (nb.size % 2 == 1) nb[nb.size / 2]
                             else 0.5 * (nb[nb.size / 2 - 1] + nb[nb.size / 2])
@@ -154,7 +157,12 @@ object DataManagementEngine {
                 }
             }
 
-            val targetName = if (createNewVariables) uniqueVarName("${srcVar.name}_1", currentVars) else srcVar.name
+            val requestedName = customNames.getOrNull(vIdx) ?: customNames.firstOrNull()?.let {
+                if (varNames.size > 1) "${it}_${vIdx + 1}" else it
+            }
+            val targetName = if (createNewVariables) {
+                uniqueVarName(requestedName ?: "${srcVar.name}_1", currentVars)
+            } else srcVar.name
             if (createNewVariables) {
                 currentVars.add(
                     srcVar.copy(

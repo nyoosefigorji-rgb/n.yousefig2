@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.engine.AggregateFunc
+import com.example.engine.ExtendedDataTransformEngine
 import com.example.engine.RandomDistributionType
 import com.example.engine.RankFunctionType
 import com.example.engine.RankTieMode
@@ -668,3 +669,79 @@ fun RngSettingsDialog(
         }
     }
 }
+
+@Composable
+fun CreateDummyVariablesDialog(
+    dataset: Dataset,
+    onDismiss: () -> Unit,
+    onRun: (List<String>, String, ExtendedDataTransformEngine.DummyReferenceMode, String) -> Unit,
+    onPasteSyntax: (String) -> Unit
+) {
+    var selectedVars by remember { mutableStateOf(listOf<String>()) }
+    var rootNames by remember { mutableStateOf("dummy") }
+    var refMode by remember { mutableStateOf(ExtendedDataTransformEngine.DummyReferenceMode.ALL_CATEGORIES) }
+    var specifiedRefVal by remember { mutableStateOf("") }
+
+    SpssDialogShell(
+        title = "Create Dummy Variables",
+        subtitle = "Transform > Create Dummy Variables...",
+        onDismiss = onDismiss,
+        okEnabled = selectedVars.isNotEmpty() && rootNames.isNotBlank() &&
+            (refMode != ExtendedDataTransformEngine.DummyReferenceMode.OMIT_SPECIFIED || specifiedRefVal.isNotBlank()),
+        onOk = { onRun(selectedVars, rootNames, refMode, specifiedRefVal) },
+        onPaste = {
+            val valClause = when (refMode) {
+                ExtendedDataTransformEngine.DummyReferenceMode.ALL_CATEGORIES -> ""
+                ExtendedDataTransformEngine.DummyReferenceMode.OMIT_FIRST -> "\n  /REFERENCE=FIRST"
+                ExtendedDataTransformEngine.DummyReferenceMode.OMIT_LAST -> "\n  /REFERENCE=LAST"
+                ExtendedDataTransformEngine.DummyReferenceMode.OMIT_SPECIFIED -> "\n  /REFERENCE='$specifiedRefVal'"
+            }
+            onPasteSyntax(
+                "CREATE DUMMY VARIABLES\n  /VARIABLES=${selectedVars.joinToString(" ")}\n  /ROOTNAME=$rootNames$valClause."
+            )
+        },
+        onReset = {
+            selectedVars = emptyList()
+            rootNames = "dummy"
+            refMode = ExtendedDataTransformEngine.DummyReferenceMode.ALL_CATEGORIES
+            specifiedRefVal = ""
+        }
+    ) {
+        MultiVariableTransferBox(
+            availableVariables = dataset.variables,
+            selectedNames = selectedVars,
+            targetTitle = "Create Dummy Variables for:",
+            onAdd = { selectedVars = selectedVars + it },
+            onRemove = { selectedVars = selectedVars - it }
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = rootNames,
+            onValueChange = { rootNames = it },
+            label = { Text("Root Names (One Name per Selected Variable)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("dummy_root_names_input")
+        )
+        Spacer(Modifier.height(8.dp))
+        Text("Reference Category Handling:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        ExtendedDataTransformEngine.DummyReferenceMode.entries.forEach { m ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable { refMode = m }
+            ) {
+                RadioButton(selected = refMode == m, onClick = { refMode = m })
+                Text(m.label, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (refMode == ExtendedDataTransformEngine.DummyReferenceMode.OMIT_SPECIFIED) {
+            OutlinedTextField(
+                value = specifiedRefVal,
+                onValueChange = { specifiedRefVal = it },
+                label = { Text("Value to Omit (Reference Category)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("dummy_omit_value_input")
+            )
+        }
+    }
+}
+

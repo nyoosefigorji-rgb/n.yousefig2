@@ -30,6 +30,7 @@ import kotlin.math.sqrt
 enum class RegressionMethod(val label: String) {
     ENTER("Enter"),
     STEPWISE("Stepwise"),
+    REMOVE("Remove"),
     FORWARD("Forward"),
     BACKWARD("Backward")
 }
@@ -41,6 +42,29 @@ enum class FactorRotation(val label: String) {
     EQUAMAX("Equamax"),
     OBLIMIN("Direct Oblimin"),
     PROMAX("Promax")
+}
+
+enum class FactorExtractionMethod(val label: String, val syntaxKeyword: String) {
+    PCA("Principal components", "PC"),
+    PAF("Principal axis factoring", "PAF"),
+    ML("Maximum likelihood", "ML")
+}
+
+enum class FactorAnalyzeMatrix(val label: String, val syntaxKeyword: String) {
+    CORRELATION("Correlation matrix", "CORRELATION"),
+    COVARIANCE("Covariance matrix", "COVARIANCE")
+}
+
+enum class FactorScoreMethod(val label: String, val syntaxKeyword: String) {
+    REGRESSION("Regression", "REG"),
+    BARTLETT("Bartlett", "BART"),
+    ANDERSON_RUBIN("Anderson-Rubin", "AR")
+}
+
+enum class FactorMissingMode(val label: String, val syntaxKeyword: String) {
+    LISTWISE("Exclude cases listwise", "LISTWISE"),
+    PAIRWISE("Exclude cases pairwise", "PAIRWISE"),
+    MEANSUB("Replace with mean", "MEANSUB")
 }
 
 enum class NonlinearPreset(val label: String, val formula: String, val paramNames: List<String>, val defaultInit: DoubleArray) {
@@ -76,13 +100,25 @@ data class LinearRegressionResult(
 data class LinearRegressionSaveConfig(
     val saveUnstdPred: Boolean = false,
     val saveStdPred: Boolean = false,
+    val saveAdjPred: Boolean = false,
+    val saveSeMeanPred: Boolean = false,
     val saveUnstdResid: Boolean = false,
     val saveStdResid: Boolean = false,
+    val saveStudentizedResid: Boolean = false,
+    val saveDeletedResid: Boolean = false,
+    val saveStudDeletedResid: Boolean = false,
+    val saveMahalanobis: Boolean = false,
     val saveCooks: Boolean = false,
-    val saveLeverage: Boolean = false
+    val saveLeverage: Boolean = false,
+    val saveDfBeta: Boolean = false,
+    val saveSdfBeta: Boolean = false,
+    val saveDfFit: Boolean = false,
+    val saveSdfFit: Boolean = false
 ) {
     val anySelected: Boolean
-        get() = saveUnstdPred || saveStdPred || saveUnstdResid || saveStdResid || saveCooks || saveLeverage
+        get() = saveUnstdPred || saveStdPred || saveAdjPred || saveSeMeanPred ||
+            saveUnstdResid || saveStdResid || saveStudentizedResid || saveDeletedResid || saveStudDeletedResid ||
+            saveMahalanobis || saveCooks || saveLeverage || saveDfBeta || saveSdfBeta || saveDfFit || saveSdfFit
 }
 
 object MultivariateAndRegressionEngine {
@@ -168,6 +204,14 @@ object MultivariateAndRegressionEngine {
         includeCasewiseOutliers: Boolean = false,
         missingMode: String? = null,
         saveConfig: LinearRegressionSaveConfig = LinearRegressionSaveConfig(),
+        caseLabelsVar: String? = null,
+        includeModelFit: Boolean = true,
+        includeEstimates: Boolean = true,
+        includeCovarianceMatrix: Boolean = false,
+        includeCollinearityDiagnostics: Boolean = false,
+        includeScatterZresidZpred: Boolean = false,
+        includeHistPlot: Boolean = false,
+        includeNormalPpPlot: Boolean = false,
         options: AppOptions,
         syntaxUsed: String
     ): ProcedureWithDatasetResult {
@@ -178,6 +222,9 @@ object MultivariateAndRegressionEngine {
         val effEntry = entryAlpha.coerceIn(0.001, 0.99)
         val effRemoval = max(effEntry + 0.001, removalAlpha.coerceIn(0.002, 0.999))
         val effectiveMissing = (missingMode ?: if (options.defaultMissingPairwise) "PAIRWISE" else "LISTWISE").uppercase(Locale.US)
+        val effectiveScatter = includeScatterZresidZpred || includeResidualPlots
+        val effectiveHist = includeHistPlot || includeResidualPlots
+        val effectivePp = includeNormalPpPlot
 
         val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Regression"))
         if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
@@ -191,6 +238,7 @@ object MultivariateAndRegressionEngine {
         }
 
         val predVars = allPredictors.mapNotNull { dataset.getVariable(it) }
+        val labelVar = caseLabelsVar?.let { dataset.getVariable(it) }
         val activeRows = dataset.activeCases()
         val pTotal = predVars.size
         val estMem = MemoryResourceGuard.estimateOperationMemoryBytes(activeRows.size, pTotal + 2, 16.0) +
@@ -209,6 +257,7 @@ object MultivariateAndRegressionEngine {
         val xBuilders = Array(pTotal) { PrimitiveDoubleBuffer(initCap) }
         val yBuilder = PrimitiveDoubleBuffer(initCap)
         val rowCaseNumBuilder = PrimitiveIntBuffer(initCap)
+        val caseLabelList = ArrayList<String>(initCap)
         val tmpRow = DoubleArray(pTotal)
 
         // Compute variable means first if Mean substitution is selected
@@ -250,6 +299,7 @@ object MultivariateAndRegressionEngine {
                     for (j in 0 until pTotal) xBuilders[j].add(tmpRow[j])
                     yBuilder.add(yv)
                     rowCaseNumBuilder.add(caseNum)
+                    caseLabelList.add(labelVar?.let { lv -> r[lv.name]?.trim()?.ifEmpty { "$caseNum" } } ?: "$caseNum")
                 }
             } else {
                 if (yParsed == null) continue
@@ -265,6 +315,7 @@ object MultivariateAndRegressionEngine {
                     for (j in 0 until pTotal) xBuilders[j].add(tmpRow[j])
                     yBuilder.add(yParsed)
                     rowCaseNumBuilder.add(caseNum)
+                    caseLabelList.add(labelVar?.let { lv -> r[lv.name]?.trim()?.ifEmpty { "$caseNum" } } ?: "$caseNum")
                 }
             }
         }
@@ -313,6 +364,27 @@ object MultivariateAndRegressionEngine {
                             if (idx >= 0 && idx !in cumulative) cumulative.add(idx)
                         }
                         modelSteps.add("Model ${bIdx + 1}" to cumulative.toList())
+                    }
+                }
+                RegressionMethod.REMOVE -> {
+                    val active = (0 until pTotal).toMutableList()
+                    modelSteps.add("Model 1" to active.toList())
+                    if (cleanBlocks.size >= 2) {
+                        var stepNum = 2
+                        for (bIdx in 1 until cleanBlocks.size) {
+                            val remNames = cleanBlocks[bIdx].toSet()
+                            active.removeAll { predVars[it].name in remNames }
+                            if (active.isNotEmpty()) modelSteps.add("Model ${stepNum++}" to active.toList())
+                        }
+                    } else {
+                        val res1 = fitOls(yArr, xCols, active, includeConstant)
+                        if (res1 != null) {
+                            val offset1 = if (includeConstant) 1 else 0
+                            val retained = active.filterIndexed { pos, _ -> res1.pVals[pos + offset1] <= effRemoval }
+                            if (retained.size in 1 until active.size) {
+                                modelSteps.add("Model 2" to retained)
+                            }
+                        }
                     }
                 }
                 RegressionMethod.FORWARD -> {
@@ -479,16 +551,101 @@ object MultivariateAndRegressionEngine {
             val summaryCols = modelSummaryRecs.firstOrNull()?.metrics?.keys?.toList() ?: listOf("R", "R Square", "Adjusted R Square", "Std. Error of Estimate")
             val coeffCols = coeffRecs.firstOrNull()?.metrics?.keys?.toList() ?: listOf("B", "Std. Error", "Beta", "t", "Sig.")
 
-            nodes.add(PivotNode("Model Summary", "Model Summary (Dependent: ${depVar.name})", listOf("Model"), listOf("Model"), emptyList(), summaryCols, modelSummaryRecs, look))
-            nodes.add(PivotNode("ANOVA", "ANOVA", listOf("Model", "Source"), listOf("Model", "Source"), emptyList(), listOf("Sum of Squares", "df", "Mean Square", "F", "Sig.", "Decision (α)"), anovaRecs, look))
-            nodes.add(PivotNode("Coefficients", "Coefficients", listOf("Model", "Predictor"), listOf("Model", "Predictor"), emptyList(), coeffCols, coeffRecs, look))
+            if (includeModelFit) {
+                nodes.add(PivotNode("Model Summary", "Model Summary (Dependent: ${depVar.name})", listOf("Model"), listOf("Model"), emptyList(), summaryCols, modelSummaryRecs, look))
+                nodes.add(PivotNode("ANOVA", "ANOVA", listOf("Model", "Source"), listOf("Model", "Source"), emptyList(), listOf("Sum of Squares", "df", "Mean Square", "F", "Sig.", "Decision (α)"), anovaRecs, look))
+            }
+            if (includeEstimates) {
+                nodes.add(PivotNode("Coefficients", "Coefficients", listOf("Model", "Predictor"), listOf("Model", "Predictor"), emptyList(), coeffCols, coeffRecs, look))
+            }
             if (excludedRecs.isNotEmpty()) {
                 nodes.add(PivotNode("Excluded Variables", "Excluded Variables", listOf("Model", "Variable"), listOf("Model", "Variable"), emptyList(), listOf("Beta In", "t", "Sig.", "Min Tolerance"), excludedRecs, look))
             }
 
-            // Residual Diagnostics, Plots & /SAVE Variables on final model
+            // Coefficient Covariances & Correlations + Collinearity Diagnostics on final model
             val finalRes = lastRes
-            if (finalRes != null && (includeResidualPlots || includeCasewiseOutliers || saveConfig.anySelected)) {
+            if (finalRes != null && includeCovarianceMatrix && finalRes.invXtX != null && lastActiveIdx.isNotEmpty()) {
+                val invMat = finalRes.invXtX
+                val mDim = finalRes.betas.size
+                val offset = if (includeConstant) 1 else 0
+                val msRes = (finalRes.ssRes / finalRes.dfRes.coerceAtLeast(1)).coerceAtLeast(1e-12)
+                val pAct = lastActiveIdx.size
+                val actHeaders = lastActiveIdx.map { predVars[it].name }
+                val covRecs = mutableListOf<PivotRecord>()
+                for (rPos in 0 until pAct) {
+                    val ri = rPos + offset
+                    val corrMetrics = linkedMapOf<String, String>()
+                    val covMetrics = linkedMapOf<String, String>()
+                    for (cPos in 0 until pAct) {
+                        val ci = cPos + offset
+                        val covVal = msRes * invMat[ri * mDim + ci]
+                        val den = sqrt((msRes * invMat[ri * mDim + ri]).coerceAtLeast(1e-12) * (msRes * invMat[ci * mDim + ci]).coerceAtLeast(1e-12))
+                        val corrVal = (covVal / den).coerceIn(-1.0, 1.0)
+                        corrMetrics[actHeaders[cPos]] = fmt3(corrVal)
+                        covMetrics[actHeaders[cPos]] = fmt4(covVal)
+                    }
+                    covRecs.add(PivotRecord(mapOf("Section" to "Correlations", "Predictor" to actHeaders[rPos]), corrMetrics))
+                    covRecs.add(PivotRecord(mapOf("Section" to "Covariances", "Predictor" to actHeaders[rPos]), covMetrics))
+                }
+                nodes.add(PivotNode("Coefficient Correlations", "Coefficient Correlations & Covariances", listOf("Section", "Predictor"), listOf("Section", "Predictor"), emptyList(), actHeaders, covRecs, look))
+            }
+
+            if (finalRes != null && includeCollinearityDiagnostics && lastActiveIdx.isNotEmpty()) {
+                val offset = if (includeConstant) 1 else 0
+                val mDim = lastActiveIdx.size + offset
+                val colNorms = DoubleArray(mDim)
+                val colNames = mutableListOf<String>().apply {
+                    if (includeConstant) add("(Constant)")
+                    lastActiveIdx.forEach { add(predVars[it].name) }
+                }
+                for (i in 0 until n) {
+                    if (includeConstant) colNorms[0] += 1.0
+                    lastActiveIdx.forEachIndexed { pos, origIdx ->
+                        val v = xCols[origIdx][i]
+                        colNorms[pos + offset] += v * v
+                    }
+                }
+                for (k in 0 until mDim) colNorms[k] = sqrt(colNorms[k]).coerceAtLeast(1e-9)
+                val scaledXtX = DoubleArray(mDim * mDim)
+                for (i in 0 until n) {
+                    for (a in 0 until mDim) {
+                        val xa = (if (includeConstant && a == 0) 1.0 else xCols[lastActiveIdx[a - offset]][i]) / colNorms[a]
+                        for (b in a until mDim) {
+                            val xb = (if (includeConstant && b == 0) 1.0 else xCols[lastActiveIdx[b - offset]][i]) / colNorms[b]
+                            scaledXtX[a * mDim + b] += xa * xb
+                        }
+                    }
+                }
+                for (a in 0 until mDim) for (b in 0 until a) scaledXtX[a * mDim + b] = scaledXtX[b * mDim + a]
+                val (eigVals, eigVecs) = ProbabilityDistributions.jacobiEigenSymmetric(scaledXtX, mDim)
+                val order = (0 until mDim).sortedByDescending { eigVals[it] }
+                val lamMax = eigVals[order.first()].coerceAtLeast(1e-12)
+                val phi = Array(mDim) { DoubleArray(mDim) }
+                val phiSum = DoubleArray(mDim)
+                for (k in 0 until mDim) {
+                    val idxK = order[k]
+                    val lam = eigVals[idxK].coerceAtLeast(1e-12)
+                    for (j in 0 until mDim) {
+                        val v = eigVecs[j * mDim + idxK]
+                        val pVal = (v * v) / lam
+                        phi[k][j] = pVal
+                        phiSum[j] += pVal
+                    }
+                }
+                val cdRecs = (0 until mDim).map { k ->
+                    val lam = eigVals[order[k]].coerceAtLeast(0.0)
+                    val ci = if (lam > 1e-12) sqrt(lamMax / lam) else 999.999
+                    val metrics = linkedMapOf("Eigenvalue" to fmt3(lam), "Condition Index" to fmt3(ci))
+                    for (j in 0 until mDim) {
+                        metrics[colNames[j]] = fmt2(if (phiSum[j] > 1e-12) phi[k][j] / phiSum[j] else 0.0)
+                    }
+                    PivotRecord(mapOf("Dimension" to "${k + 1}"), metrics)
+                }
+                nodes.add(PivotNode("Collinearity Diagnostics", "Collinearity Diagnostics", listOf("Dimension"), listOf("Dimension"), emptyList(), listOf("Eigenvalue", "Condition Index") + colNames, cdRecs, look))
+            }
+
+            // Residual Diagnostics, Plots & /SAVE Variables on final model
+            if (finalRes != null && (effectiveScatter || effectiveHist || effectivePp || includeCasewiseOutliers || saveConfig.anySelected)) {
                 val predArr = DoubleArray(n)
                 val residArr = DoubleArray(n)
                 val offset = if (includeConstant) 1 else 0
@@ -510,11 +667,28 @@ object MultivariateAndRegressionEngine {
                     val mDim = finalRes.betas.size
                     val invMat = finalRes.invXtX
                     val msRes = (finalRes.ssRes / finalRes.dfRes.coerceAtLeast(1)).coerceAtLeast(1e-12)
-                    val levArr = if ((saveConfig.saveLeverage || saveConfig.saveCooks) && invMat != null) DoubleArray(n) else null
+                    val needHat = saveConfig.saveLeverage || saveConfig.saveCooks || saveConfig.saveAdjPred ||
+                        saveConfig.saveSeMeanPred || saveConfig.saveStudentizedResid || saveConfig.saveDeletedResid ||
+                        saveConfig.saveStudDeletedResid || saveConfig.saveMahalanobis || saveConfig.saveDfBeta ||
+                        saveConfig.saveSdfBeta || saveConfig.saveDfFit || saveConfig.saveSdfFit
+                    val levHatArr = if (needHat && invMat != null) DoubleArray(n) else null
+                    val centeredLevArr = if (saveConfig.saveLeverage && invMat != null) DoubleArray(n) else null
                     val cookArr = if (saveConfig.saveCooks && invMat != null) DoubleArray(n) else null
-                    if (levArr != null && invMat != null) {
+                    val adjPredArr = if (saveConfig.saveAdjPred && invMat != null) DoubleArray(n) else null
+                    val seMeanArr = if (saveConfig.saveSeMeanPred && invMat != null) DoubleArray(n) else null
+                    val studResidArr = if ((saveConfig.saveStudentizedResid || saveConfig.saveStudDeletedResid || saveConfig.saveSdfFit) && invMat != null) DoubleArray(n) else null
+                    val delResidArr = if (saveConfig.saveDeletedResid && invMat != null) DoubleArray(n) else null
+                    val studDelResidArr = if ((saveConfig.saveStudDeletedResid || saveConfig.saveSdfFit) && invMat != null) DoubleArray(n) else null
+                    val mahalanobisArr = if (saveConfig.saveMahalanobis && invMat != null) DoubleArray(n) else null
+                    val dfFitArr = if (saveConfig.saveDfFit && invMat != null) DoubleArray(n) else null
+                    val sdfFitArr = if (saveConfig.saveSdfFit && invMat != null) DoubleArray(n) else null
+                    val dfBetaCols = if (saveConfig.saveDfBeta && invMat != null) Array(mDim) { DoubleArray(n) } else null
+                    val sdfBetaCols = if (saveConfig.saveSdfBeta && invMat != null) Array(mDim) { DoubleArray(n) } else null
+
+                    if (levHatArr != null && invMat != null) {
                         val xVec = DoubleArray(mDim)
                         val tmpVec = DoubleArray(mDim)
+                        val dfR = finalRes.dfRes.toDouble().coerceAtLeast(2.0)
                         for (i in 0 until n) {
                             if (includeConstant) xVec[0] = 1.0
                             lastActiveIdx.forEachIndexed { pos, origIdx -> xVec[pos + offset] = xCols[origIdx][i] }
@@ -525,11 +699,32 @@ object MultivariateAndRegressionEngine {
                                 tmpVec[a] = s
                                 h += xVec[a] * s
                             }
-                            val hSafe = h.coerceIn(0.0, 0.999999)
-                            levArr[i] = hSafe
-                            if (cookArr != null) {
-                                val denom = mDim * msRes * (1.0 - hSafe).pow(2)
-                                cookArr[i] = if (denom > 1e-12) (residArr[i] * residArr[i] * hSafe) / denom else 0.0
+                            val hSafe = h.coerceIn(0.0, 0.9999)
+                            val oneMinusH = (1.0 - hSafe).coerceAtLeast(1e-5)
+                            levHatArr[i] = hSafe
+                            centeredLevArr?.set(i, if (includeConstant) (hSafe - 1.0 / n).coerceAtLeast(0.0) else hSafe)
+                            seMeanArr?.set(i, seEst * sqrt(hSafe))
+                            val dRes = residArr[i] / oneMinusH
+                            delResidArr?.set(i, dRes)
+                            adjPredArr?.set(i, yArr[i] - dRes)
+                            val sRes = residArr[i] / (seEst * sqrt(oneMinusH))
+                            studResidArr?.set(i, sRes)
+                            val denomSdr = (dfR - sRes * sRes).coerceAtLeast(1e-4)
+                            val sdr = sRes * sqrt((dfR - 1.0) / denomSdr)
+                            studDelResidArr?.set(i, sdr)
+                            mahalanobisArr?.set(i, if (includeConstant) ((n - 1.0) * (hSafe - 1.0 / n)).coerceAtLeast(0.0) else n * hSafe)
+                            cookArr?.set(i, (residArr[i] * residArr[i] * hSafe) / (mDim * msRes * oneMinusH * oneMinusH))
+                            dfFitArr?.set(i, hSafe * dRes)
+                            sdfFitArr?.set(i, sdr * sqrt(hSafe / oneMinusH))
+                            if (dfBetaCols != null || sdfBetaCols != null) {
+                                val ssResDel = (finalRes.ssRes - residArr[i] * dRes).coerceAtLeast(1e-12)
+                                val seDel = sqrt(ssResDel / (dfR - 1.0).coerceAtLeast(1.0))
+                                for (a in 0 until mDim) {
+                                    val dfb = tmpVec[a] * dRes
+                                    dfBetaCols?.get(a)?.set(i, dfb)
+                                    val seBDel = (seDel * sqrt(invMat[a * mDim + a].coerceAtLeast(1e-12))).coerceAtLeast(1e-9)
+                                    sdfBetaCols?.get(a)?.set(i, dfb / seBDel)
+                                }
                             }
                         }
                     }
@@ -537,8 +732,9 @@ object MultivariateAndRegressionEngine {
                     val existingNames = dataset.variables.map { it.name }.toMutableList()
                     fun uniqueSaveName(base: String): String {
                         var cand = base; var suf = 1
+                        val prefix = base.substringBefore("_")
                         while (existingNames.any { it.equals(cand, true) }) {
-                            cand = "${base.substringBefore("_")}_${++suf}"
+                            cand = "${prefix}_${++suf}"
                         }
                         existingNames.add(cand)
                         return cand
@@ -546,20 +742,38 @@ object MultivariateAndRegressionEngine {
                     val saveCols = mutableListOf<Triple<VariableDef, DoubleArray, String>>()
                     if (saveConfig.saveUnstdPred) saveCols.add(Triple(VariableDef(uniqueSaveName("PRE_1"), VariableType.NUMERIC, 10, 4, "Unstandardized Predicted Value", measure = MeasurementLevel.SCALE), predArr, "Unstandardized Predicted"))
                     if (saveConfig.saveStdPred) saveCols.add(Triple(VariableDef(uniqueSaveName("ZPR_1"), VariableType.NUMERIC, 10, 4, "Standardized Predicted Value", measure = MeasurementLevel.SCALE), zPred, "Standardized Predicted"))
+                    if (saveConfig.saveAdjPred && adjPredArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("ADJ_1"), VariableType.NUMERIC, 10, 4, "Adjusted Predicted Value", measure = MeasurementLevel.SCALE), adjPredArr, "Adjusted Predicted"))
+                    if (saveConfig.saveSeMeanPred && seMeanArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("SEP_1"), VariableType.NUMERIC, 10, 4, "Standard Error of Mean Predicted", measure = MeasurementLevel.SCALE), seMeanArr, "SE of Mean Prediction"))
                     if (saveConfig.saveUnstdResid) saveCols.add(Triple(VariableDef(uniqueSaveName("RES_1"), VariableType.NUMERIC, 10, 4, "Unstandardized Residual", measure = MeasurementLevel.SCALE), residArr, "Unstandardized Residual"))
                     if (saveConfig.saveStdResid) saveCols.add(Triple(VariableDef(uniqueSaveName("ZRE_1"), VariableType.NUMERIC, 10, 4, "Standardized Residual", measure = MeasurementLevel.SCALE), zResid, "Standardized Residual"))
+                    if (saveConfig.saveStudentizedResid && studResidArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("SRE_1"), VariableType.NUMERIC, 10, 4, "Studentized Residual", measure = MeasurementLevel.SCALE), studResidArr, "Studentized Residual"))
+                    if (saveConfig.saveDeletedResid && delResidArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("DRE_1"), VariableType.NUMERIC, 10, 4, "Deleted Residual", measure = MeasurementLevel.SCALE), delResidArr, "Deleted Residual"))
+                    if (saveConfig.saveStudDeletedResid && studDelResidArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("SDR_1"), VariableType.NUMERIC, 10, 4, "Studentized Deleted Residual", measure = MeasurementLevel.SCALE), studDelResidArr, "Studentized Deleted Residual"))
+                    if (saveConfig.saveMahalanobis && mahalanobisArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("MAH_1"), VariableType.NUMERIC, 10, 5, "Mahalanobis Distance", measure = MeasurementLevel.SCALE), mahalanobisArr, "Mahalanobis Distance"))
                     if (saveConfig.saveCooks && cookArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("COO_1"), VariableType.NUMERIC, 10, 5, "Cook's Distance", measure = MeasurementLevel.SCALE), cookArr, "Cook's Distance"))
-                    if (saveConfig.saveLeverage && levArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("LEV_1"), VariableType.NUMERIC, 10, 5, "Centered Leverage Value", measure = MeasurementLevel.SCALE), levArr, "Leverage"))
+                    if (saveConfig.saveLeverage && centeredLevArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("LEV_1"), VariableType.NUMERIC, 10, 5, "Centered Leverage Value", measure = MeasurementLevel.SCALE), centeredLevArr, "Leverage"))
+                    if (saveConfig.saveDfFit && dfFitArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("DFF_1"), VariableType.NUMERIC, 10, 5, "DfFit", measure = MeasurementLevel.SCALE), dfFitArr, "DfFit"))
+                    if (saveConfig.saveSdfFit && sdfFitArr != null) saveCols.add(Triple(VariableDef(uniqueSaveName("SDF_1"), VariableType.NUMERIC, 10, 5, "Standardized DfFit", measure = MeasurementLevel.SCALE), sdfFitArr, "Standardized DfFit"))
+                    if (dfBetaCols != null) {
+                        for (a in 0 until mDim) {
+                            val lbl = if (includeConstant && a == 0) "DFBETA Intercept" else "DFBETA ${predVars[lastActiveIdx[a - offset]].name}"
+                            saveCols.add(Triple(VariableDef(uniqueSaveName("DFB${a}_1"), VariableType.NUMERIC, 10, 5, lbl, measure = MeasurementLevel.SCALE), dfBetaCols[a], lbl))
+                        }
+                    }
+                    if (sdfBetaCols != null) {
+                        for (a in 0 until mDim) {
+                            val lbl = if (includeConstant && a == 0) "Standardized DFBETA Intercept" else "Standardized DFBETA ${predVars[lastActiveIdx[a - offset]].name}"
+                            saveCols.add(Triple(VariableDef(uniqueSaveName("SDB${a}_1"), VariableType.NUMERIC, 10, 5, lbl, measure = MeasurementLevel.SCALE), sdfBetaCols[a], lbl))
+                        }
+                    }
 
                     if (saveCols.isNotEmpty()) {
                         val validRowLookup = HashMap<Int, Int>(n * 2)
-                        var activeCursor = 0
                         for (pos in rowCaseNumbers.indices) {
                             val caseOrdinal = rowCaseNumbers[pos] - 1
                             if (caseOrdinal in rowOrigIndices.indices) {
                                 validRowLookup[rowOrigIndices[caseOrdinal]] = pos
                             }
-                            activeCursor++
                         }
                         val allNewVars = dataset.variables + saveCols.map { it.first }
                         val allColNames = allNewVars.map { it.name }
@@ -601,9 +815,10 @@ object MultivariateAndRegressionEngine {
                     val outlierRecs = mutableListOf<PivotRecord>()
                     for (i in 0 until n) {
                         if (abs(zResid[i]) > 3.0) {
+                            val caseText = if (labelVar != null) "${rowCaseNumbers[i]} (${caseLabelList[i]})" else "${rowCaseNumbers[i]}"
                             outlierRecs.add(
                                 PivotRecord(
-                                    mapOf("Case" to "${rowCaseNumbers[i]}"),
+                                    mapOf("Case" to caseText),
                                     mapOf("Std. Residual" to fmt3(zResid[i]), depVar.name to fmt3(yArr[i]), "Predicted Value" to fmt3(predArr[i]), "Residual" to fmt3(residArr[i]))
                                 )
                             )
@@ -614,7 +829,7 @@ object MultivariateAndRegressionEngine {
                     }
                 }
 
-                if (includeResidualPlots) {
+                if (effectiveScatter) {
                     val sampleStride = if (n > 600) n / 600.0 else 1.0
                     val sampleCnt = min(n, 600)
                     val scatterPts = ArrayList<ScatterPoint>(sampleCnt)
@@ -636,8 +851,9 @@ object MultivariateAndRegressionEngine {
                             )
                         )
                     )
+                }
 
-                    // Residual Histogram with Normal Curve
+                if (effectiveHist) {
                     val bins = 12
                     val minZ = min(-3.0, zResid.min())
                     val maxZ = max(3.0, zResid.max())
@@ -662,6 +878,36 @@ object MultivariateAndRegressionEngine {
                                 normalMean = zResid.average(),
                                 normalStdDev = sqrt(zResid.sumOf { (it - zResid.average()).pow(2) } / (n - 1).coerceAtLeast(1)),
                                 sampleCount = n
+                            )
+                        )
+                    )
+                }
+
+                if (effectivePp && n >= 3) {
+                    val sortedZ = zResid.copyOf()
+                    Arrays.sort(sortedZ)
+                    val zm = sortedZ.average()
+                    val zsd = sqrt(sortedZ.sumOf { (it - zm) * (it - zm) } / (n - 1).coerceAtLeast(1)).coerceAtLeast(1e-9)
+                    val countOut = min(n, 400)
+                    val stride = if (n > 400) n / 400.0 else 1.0
+                    val ppPts = ArrayList<ScatterPoint>(countOut)
+                    for (k in 0 until countOut) {
+                        val idx = (k * stride).toInt().coerceAtMost(n - 1)
+                        val obsCum = (idx + 0.5) / n
+                        val expCum = ProbabilityDistributions.normalCdf((sortedZ[idx] - zm) / zsd)
+                        ppPts.add(ScatterPoint(x = obsCum, y = expCum))
+                    }
+                    nodes.add(
+                        OutputNode.ChartNode(
+                            label = "Normal P-P Plot: Standardized Residuals",
+                            chartSpec = ChartSpec(
+                                chartType = ChartType.PP_PLOT,
+                                title = "Normal P-P Plot of Regression Standardized Residual",
+                                xAxisLabel = "Observed Cum Prob",
+                                yAxisLabel = "Expected Cum Prob",
+                                scatterPoints = ppPts,
+                                sampleCount = n,
+                                referenceLine = true
                             )
                         )
                     )
@@ -1181,12 +1427,47 @@ object MultivariateAndRegressionEngine {
         includeKmoBartlett: Boolean = true,
         eigenCutoff: Double = 1.0,
         saveFactorScores: Boolean = false,
+        extractionMethod: FactorExtractionMethod = FactorExtractionMethod.PCA,
+        analyzeMatrix: FactorAnalyzeMatrix = FactorAnalyzeMatrix.CORRELATION,
+        includeUnrotatedSolution: Boolean = true,
+        maxExtractionIterations: Int = 25,
+        obliminDelta: Double = 0.0,
+        promaxKappa: Double = 4.0,
+        maxRotationIterations: Int = 25,
+        applyKaiserNormalization: Boolean = true,
+        includeLoadingPlot: Boolean = false,
+        includeCorrCoefficients: Boolean = false,
+        includeCorrSigLevels: Boolean = false,
+        includeDeterminant: Boolean = false,
+        includeInverse: Boolean = false,
+        includeReproduced: Boolean = false,
+        includeAntiImage: Boolean = false,
+        scoreMethod: FactorScoreMethod = FactorScoreMethod.REGRESSION,
+        displayFactorScoreMatrix: Boolean = false,
+        missingMode: FactorMissingMode = FactorMissingMode.LISTWISE,
+        selectionVar: String? = null,
+        selectionValue: String? = null,
         options: AppOptions,
         syntaxUsed: String
     ): ProcedureWithDatasetResult {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val vars = varNames.mapNotNull { dataset.getVariable(it) }
-        val activeWithIdx = dataset.activeCasesWithIndices()
+        val selVarDef = selectionVar?.takeIf { it.isNotBlank() }?.let { dataset.getVariable(it) }
+        val selValClean = selectionValue?.trim().orEmpty()
+        val selNumTarget = if (selValClean.isNotEmpty()) com.example.model.toLocalizedDoubleOrNull(selValClean) else null
+        val activeWithIdx = dataset.activeCasesWithIndices().let { list ->
+            if (selVarDef != null && selValClean.isNotEmpty()) {
+                list.filter { (_, row) ->
+                    val raw = row[selVarDef.name]?.trim().orEmpty()
+                    if (selNumTarget != null) {
+                        val rowNum = com.example.model.toLocalizedDoubleOrNull(raw)
+                        rowNum != null && abs(rowNum - selNumTarget) < 1e-6
+                    } else {
+                        raw.equals(selValClean, ignoreCase = true)
+                    }
+                }
+            } else list
+        }
         val p = vars.size
         val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Factor Analysis"))
         if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
@@ -1206,6 +1487,25 @@ object MultivariateAndRegressionEngine {
             return ProcedureWithDatasetResult(OutputSection(title = "Factor Analysis", nodes = nodes))
         }
 
+        // Precompute marginal means & counts for PAIRWISE / MEANSUB
+        val colSums = DoubleArray(p)
+        val colCounts = IntArray(p)
+        if (missingMode != FactorMissingMode.LISTWISE) {
+            var cPos = 0
+            for ((_, r) in activeWithIdx) {
+                EngineCancellation.checkInterrupt(cPos++)
+                for (j in 0 until p) {
+                    val raw = r[vars[j].name]
+                    if (!vars[j].isMissingValue(raw)) {
+                        com.example.model.toLocalizedDoubleOrNull(raw)?.let { d ->
+                            colSums[j] += d; colCounts[j]++
+                        }
+                    }
+                }
+            }
+        }
+        val marginalMeans = DoubleArray(p) { j -> if (colCounts[j] > 0) colSums[j] / colCounts[j] else 0.0 }
+
         val rows = ArrayList<DoubleArray>(activeWithIdx.size)
         val validOrigIdx = ArrayList<Int>(activeWithIdx.size)
         val tmp = DoubleArray(p)
@@ -1214,14 +1514,25 @@ object MultivariateAndRegressionEngine {
             for ((origIdx, r) in activeWithIdx) {
                 EngineCancellation.checkInterrupt(rPos++)
                 var ok = true
+                var anyValid = false
                 for (j in 0 until p) {
                     val raw = r[vars[j].name]
-                    if (vars[j].isMissingValue(raw)) { ok = false; break }
-                    val d = com.example.model.toLocalizedDoubleOrNull(raw)
-                    if (d == null) { ok = false; break }
-                    tmp[j] = d
+                    val d = if (vars[j].isMissingValue(raw)) null else com.example.model.toLocalizedDoubleOrNull(raw)
+                    when (missingMode) {
+                        FactorMissingMode.LISTWISE -> {
+                            if (d == null) { ok = false; break }
+                            tmp[j] = d
+                            anyValid = true
+                        }
+                        FactorMissingMode.MEANSUB -> {
+                            if (d != null) { tmp[j] = d; anyValid = true } else tmp[j] = marginalMeans[j]
+                        }
+                        FactorMissingMode.PAIRWISE -> {
+                            if (d != null) { tmp[j] = d; anyValid = true } else tmp[j] = Double.NaN
+                        }
+                    }
                 }
-                if (ok) {
+                if (ok && anyValid) {
                     rows.add(tmp.copyOf())
                     validOrigIdx.add(origIdx)
                 }
@@ -1229,89 +1540,298 @@ object MultivariateAndRegressionEngine {
         } finally {
             Arrays.fill(tmp, 0.0)
         }
-        val n = rows.size
-        if (n <= p + 2) {
+
+        val nRows = rows.size
+        val effectiveN = if (missingMode == FactorMissingMode.PAIRWISE) {
+            colCounts.filter { it > 0 }.minOrNull() ?: nRows
+        } else nRows
+
+        if (effectiveN <= p + 2) {
             rows.forEach { Arrays.fill(it, 0.0) }
-            nodes.add(OutputNode.TextNode(title = "Error", body = "Insufficient valid listwise cases (N=$n) for $p variables."))
+            nodes.add(OutputNode.TextNode(title = "Error", body = "Insufficient valid cases (N=$effectiveN) for $p variables."))
             return ProcedureWithDatasetResult(OutputSection(title = "Factor Analysis", nodes = nodes))
         }
 
         val means = DoubleArray(p)
         val sds = DoubleArray(p)
         val corr = DoubleArray(p * p)
+        val cov = DoubleArray(p * p)
+        val pairNs = IntArray(p * p) { effectiveN }
         var invCorr: DoubleArray? = null
         var outDataset: Dataset? = null
 
         try {
-            for (r in rows) for (j in 0 until p) means[j] += r[j]
-            for (j in 0 until p) means[j] /= n
-            for (r in rows) {
-                for (i in 0 until p) {
-                    val di = r[i] - means[i]
-                    for (j in i until p) corr[i * p + j] += di * (r[j] - means[j])
+            if (missingMode == FactorMissingMode.PAIRWISE) {
+                for (j in 0 until p) {
+                    var s = 0.0; var cnt = 0
+                    for (r in rows) { if (!r[j].isNaN()) { s += r[j]; cnt++ } }
+                    means[j] = if (cnt > 0) s / cnt else 0.0
+                    var ss = 0.0
+                    for (r in rows) { if (!r[j].isNaN()) { val d = r[j] - means[j]; ss += d * d } }
+                    sds[j] = sqrt((ss / (cnt - 1).coerceAtLeast(1)).coerceAtLeast(1e-12))
                 }
-            }
-            for (i in 0 until p) sds[i] = sqrt((corr[i * p + i] / (n - 1)).coerceAtLeast(1e-12))
-            for (i in 0 until p) {
-                for (j in i until p) {
-                    val rVal = (corr[i * p + j] / ((n - 1) * sds[i] * sds[j])).coerceIn(-1.0, 1.0)
-                    corr[i * p + j] = rVal; corr[j * p + i] = rVal
+                for (i in 0 until p) {
+                    for (j in i until p) {
+                        var sumI = 0.0; var sumJ = 0.0; var cnt = 0
+                        for (r in rows) {
+                            if (!r[i].isNaN() && !r[j].isNaN()) { sumI += r[i]; sumJ += r[j]; cnt++ }
+                        }
+                        pairNs[i * p + j] = cnt; pairNs[j * p + i] = cnt
+                        if (cnt >= 3) {
+                            val mi = sumI / cnt; val mj = sumJ / cnt
+                            var si = 0.0; var sj = 0.0; var sij = 0.0
+                            for (r in rows) {
+                                if (!r[i].isNaN() && !r[j].isNaN()) {
+                                    val di = r[i] - mi; val dj = r[j] - mj
+                                    si += di * di; sj += dj * dj; sij += di * dj
+                                }
+                            }
+                            val cv = sij / (cnt - 1)
+                            val rVal = if (si > 1e-12 && sj > 1e-12) (sij / sqrt(si * sj)).coerceIn(-1.0, 1.0) else if (i == j) 1.0 else 0.0
+                            cov[i * p + j] = cv; cov[j * p + i] = cv
+                            corr[i * p + j] = rVal; corr[j * p + i] = rVal
+                        } else {
+                            val rVal = if (i == j) 1.0 else 0.0
+                            corr[i * p + j] = rVal; corr[j * p + i] = rVal
+                        }
+                    }
+                }
+            } else {
+                for (r in rows) for (j in 0 until p) means[j] += r[j]
+                for (j in 0 until p) means[j] /= nRows
+                for (r in rows) {
+                    for (i in 0 until p) {
+                        val di = r[i] - means[i]
+                        for (j in i until p) corr[i * p + j] += di * (r[j] - means[j])
+                    }
+                }
+                for (i in 0 until p) {
+                    val cvDiag = corr[i * p + i] / (nRows - 1)
+                    sds[i] = sqrt(cvDiag.coerceAtLeast(1e-12))
+                }
+                for (i in 0 until p) {
+                    for (j in i until p) {
+                        val cv = corr[i * p + j] / (nRows - 1)
+                        val rVal = (corr[i * p + j] / ((nRows - 1) * sds[i] * sds[j])).coerceIn(-1.0, 1.0)
+                        cov[i * p + j] = cv; cov[j * p + i] = cv
+                        corr[i * p + j] = rVal; corr[j * p + i] = rVal
+                    }
                 }
             }
 
             if (includeDescriptives) {
                 val dRecs = (0 until p).map { i ->
-                    PivotRecord(mapOf("Variable" to vars[i].displayHeader(options.outputVarDisplay)), mapOf("Mean" to fmt3(means[i]), "Std. Deviation" to fmt3(sds[i]), "Analysis N" to "$n"))
+                    PivotRecord(mapOf("Variable" to vars[i].displayHeader(options.outputVarDisplay)), mapOf("Mean" to fmt3(means[i]), "Std. Deviation" to fmt3(sds[i]), "Analysis N" to "${if (missingMode == FactorMissingMode.PAIRWISE) colCounts[i] else nRows}"))
                 }
                 nodes.add(PivotNode("Descriptive Statistics", "Descriptive Statistics", listOf("Variable"), listOf("Variable"), emptyList(), listOf("Mean", "Std. Deviation", "Analysis N"), dRecs, look))
             }
 
             invCorr = ProbabilityDistributions.invertMatrix(corr, p)
+            val detR = ProbabilityDistributions.determinant(corr, p)
+            val varCols = vars.map { it.name }
 
-            if (includeKmoBartlett) {
-                val detR = ProbabilityDistributions.determinant(corr, p).coerceAtLeast(1e-15)
-                val bartlettChi2 = -((n - 1.0) - (2.0 * p + 5.0) / 6.0) * ln(detR)
-                val bartlettDf = p * (p - 1) / 2
-                val bartlettSig = ProbabilityDistributions.pValueChiSquare(bartlettChi2.coerceAtLeast(0.0), bartlettDf.toDouble())
+            if (includeCorrCoefficients || includeCorrSigLevels || includeDeterminant) {
+                val corrRecs = mutableListOf<PivotRecord>()
+                for (i in 0 until p) {
+                    val mMap = linkedMapOf<String, String>()
+                    for (j in 0 until p) mMap[varCols[j]] = fmt3(corr[i * p + j])
+                    corrRecs.add(PivotRecord(mapOf("Section" to "Correlation", "Variable" to varCols[i]), mMap))
+                }
+                if (includeCorrSigLevels) {
+                    for (i in 0 until p) {
+                        val sMap = linkedMapOf<String, String>()
+                        for (j in 0 until p) {
+                            if (i == j) sMap[varCols[j]] = ""
+                            else {
+                                val rij = corr[i * p + j].coerceIn(-0.999999, 0.999999)
+                                val dfPair = (pairNs[i * p + j] - 2).coerceAtLeast(1).toDouble()
+                                val tVal = rij * sqrt(dfPair / (1.0 - rij * rij))
+                                val sig1 = ProbabilityDistributions.pValueT(tVal, dfPair) / 2.0
+                                sMap[varCols[j]] = ProbabilityDistributions.formatSig(sig1)
+                            }
+                        }
+                        corrRecs.add(PivotRecord(mapOf("Section" to "Sig. (1-tailed)", "Variable" to varCols[i]), sMap))
+                    }
+                }
+                val detNote = if (includeDeterminant) "Determinant = ${String.format(Locale.US, "%.3E", detR)}" else ""
+                nodes.add(PivotNode("Correlation Matrix", "Correlation Matrix", listOf("Section", "Variable"), listOf("Section", "Variable"), emptyList(), varCols, corrRecs, look, footnote = detNote))
+            }
 
+            if (includeInverse && invCorr != null) {
+                val invRecs = (0 until p).map { i ->
+                    val mMap = linkedMapOf<String, String>()
+                    for (j in 0 until p) mMap[varCols[j]] = fmt3(invCorr[i * p + j])
+                    PivotRecord(mapOf("Variable" to varCols[i]), mMap)
+                }
+                nodes.add(PivotNode("Inverse of Correlation Matrix", "Inverse of Correlation Matrix", listOf("Variable"), listOf("Variable"), emptyList(), varCols, invRecs, look))
+            }
+
+            val msaPerVar = DoubleArray(p) { 0.5 }
+            if (invCorr != null) {
                 var sumR2 = 0.0; var sumA2 = 0.0
                 for (i in 0 until p) {
+                    var rowR2 = 0.0; var rowA2 = 0.0
                     for (j in 0 until p) {
                         if (i == j) continue
                         val rij = corr[i * p + j]
-                        sumR2 += rij * rij
-                        if (invCorr != null) {
-                            val aij = -invCorr[i * p + j] / sqrt((invCorr[i * p + i] * invCorr[j * p + j]).coerceAtLeast(1e-12))
-                            sumA2 += aij * aij
-                        }
+                        val aij = -invCorr[i * p + j] / sqrt((invCorr[i * p + i] * invCorr[j * p + j]).coerceAtLeast(1e-12))
+                        rowR2 += rij * rij; rowA2 += aij * aij
+                        sumR2 += rij * rij; sumA2 += aij * aij
                     }
+                    msaPerVar[i] = if (rowR2 + rowA2 > 1e-12) rowR2 / (rowR2 + rowA2) else 0.5
                 }
-                val kmo = if (sumR2 + sumA2 > 1e-12) sumR2 / (sumR2 + sumA2) else 0.5
+                if (includeKmoBartlett) {
+                    val bartlettChi2 = -((effectiveN - 1.0) - (2.0 * p + 5.0) / 6.0) * ln(detR.coerceAtLeast(1e-15))
+                    val bartlettDf = p * (p - 1) / 2
+                    val bartlettSig = ProbabilityDistributions.pValueChiSquare(bartlettChi2.coerceAtLeast(0.0), bartlettDf.toDouble())
+                    val kmo = if (sumR2 + sumA2 > 1e-12) sumR2 / (sumR2 + sumA2) else 0.5
 
-                nodes.add(
-                    PivotNode(
-                        "KMO and Bartlett's Test",
-                        "KMO and Bartlett's Test",
-                        listOf("Test"), listOf("Test"), emptyList(),
-                        listOf("Statistic", "Value"),
-                        listOf(
-                            PivotRecord(mapOf("Test" to "Kaiser-Meyer-Olkin Measure of Sampling Adequacy"), mapOf("Statistic" to "KMO", "Value" to fmt3(kmo))),
-                            PivotRecord(mapOf("Test" to "Bartlett's Test of Sphericity"), mapOf("Statistic" to "Approx. Chi-Square", "Value" to fmt3(bartlettChi2))),
-                            PivotRecord(mapOf("Test" to "Bartlett's Test df"), mapOf("Statistic" to "df", "Value" to "$bartlettDf")),
-                            PivotRecord(mapOf("Test" to "Bartlett's Test Sig."), mapOf("Statistic" to "Sig.", "Value" to ProbabilityDistributions.formatSig(bartlettSig)))
-                        ),
-                        look
+                    nodes.add(
+                        PivotNode(
+                            "KMO and Bartlett's Test",
+                            "KMO and Bartlett's Test",
+                            listOf("Test"), listOf("Test"), emptyList(),
+                            listOf("Statistic", "Value"),
+                            listOf(
+                                PivotRecord(mapOf("Test" to "Kaiser-Meyer-Olkin Measure of Sampling Adequacy"), mapOf("Statistic" to "KMO", "Value" to fmt3(kmo))),
+                                PivotRecord(mapOf("Test" to "Bartlett's Test of Sphericity"), mapOf("Statistic" to "Approx. Chi-Square", "Value" to fmt3(bartlettChi2))),
+                                PivotRecord(mapOf("Test" to "Bartlett's Test df"), mapOf("Statistic" to "df", "Value" to "$bartlettDf")),
+                                PivotRecord(mapOf("Test" to "Bartlett's Test Sig."), mapOf("Statistic" to "Sig.", "Value" to ProbabilityDistributions.formatSig(bartlettSig)))
+                            ),
+                            look
+                        )
                     )
-                )
+                }
+
+                if (includeAntiImage) {
+                    val antiRecs = mutableListOf<PivotRecord>()
+                    for (i in 0 until p) {
+                        val covMap = linkedMapOf<String, String>()
+                        for (j in 0 until p) {
+                            val valCov = if (i == j) 1.0 / invCorr[i * p + i].coerceAtLeast(1e-12)
+                            else invCorr[i * p + j] / (invCorr[i * p + i] * invCorr[j * p + j]).coerceAtLeast(1e-12)
+                            covMap[varCols[j]] = fmt3(valCov)
+                        }
+                        antiRecs.add(PivotRecord(mapOf("Section" to "Anti-image Covariance", "Variable" to varCols[i]), covMap))
+                    }
+                    for (i in 0 until p) {
+                        val corMap = linkedMapOf<String, String>()
+                        for (j in 0 until p) {
+                            corMap[varCols[j]] = if (i == j) "${fmt3(msaPerVar[i])}a"
+                            else fmt3(-invCorr[i * p + j] / sqrt((invCorr[i * p + i] * invCorr[j * p + j]).coerceAtLeast(1e-12)))
+                        }
+                        antiRecs.add(PivotRecord(mapOf("Section" to "Anti-image Correlation", "Variable" to varCols[i]), corMap))
+                    }
+                    nodes.add(PivotNode("Anti-image Matrices", "Anti-image Matrices", listOf("Section", "Variable"), listOf("Section", "Variable"), emptyList(), varCols, antiRecs, look, footnote = "a. Measures of Sampling Adequacy (MSA)"))
+                }
             }
 
-            // PCA Eigendecomposition
-            val (eigVals, eigVecs) = ProbabilityDistributions.jacobiEigenSymmetric(corr, p)
+            // Eigenvalues of Correlation / Covariance matrix
+            val analysisMat = if (analyzeMatrix == FactorAnalyzeMatrix.COVARIANCE) cov else corr
+            val totalVarSum = (0 until p).sumOf { analysisMat[it * p + it] }.coerceAtLeast(1e-9)
+            val (eigVals, eigVecs) = ProbabilityDistributions.jacobiEigenSymmetric(analysisMat, p)
             val m = (fixedFactors?.coerceIn(1, p) ?: eigVals.count { it >= eigenCutoff }.coerceAtLeast(1))
+
+            // Initial Communalities: 1.0 (or var_i) for PCA; SMC for PAF / ML
+            val initComm = DoubleArray(p) { i ->
+                if (extractionMethod == FactorExtractionMethod.PCA) {
+                    analysisMat[i * p + i]
+                } else {
+                    val smc = if (invCorr != null) (1.0 - 1.0 / invCorr[i * p + i].coerceAtLeast(1.0)).coerceIn(0.05, 0.995) else 0.5
+                    if (analyzeMatrix == FactorAnalyzeMatrix.COVARIANCE) smc * cov[i * p + i] else smc
+                }
+            }
+
             val loadings = DoubleArray(p * m)
-            for (i in 0 until p) {
-                for (c in 0 until m) {
-                    loadings[i * m + c] = eigVecs[i * p + c] * sqrt(max(0.0, eigVals[c]))
+            val extractedSS = DoubleArray(m)
+            when (extractionMethod) {
+                FactorExtractionMethod.PCA -> {
+                    for (i in 0 until p) {
+                        for (c in 0 until m) {
+                            loadings[i * m + c] = eigVecs[i * p + c] * sqrt(max(0.0, eigVals[c]))
+                        }
+                    }
+                    for (c in 0 until m) extractedSS[c] = max(0.0, eigVals[c])
+                }
+                FactorExtractionMethod.PAF -> {
+                    val h2 = initComm.copyOf()
+                    val redMat = analysisMat.copyOf()
+                    for (iter in 0 until maxExtractionIterations.coerceIn(1, 200)) {
+                        EngineCancellation.checkNow()
+                        for (i in 0 until p) redMat[i * p + i] = h2[i]
+                        val (rVals, rVecs) = ProbabilityDistributions.jacobiEigenSymmetric(redMat, p)
+                        var maxDelta = 0.0
+                        for (i in 0 until p) {
+                            var newH2 = 0.0
+                            for (c in 0 until m) {
+                                val lv = rVecs[i * p + c] * sqrt(max(0.0, rVals[c]))
+                                loadings[i * m + c] = lv
+                                newH2 += lv * lv
+                            }
+                            val clamped = newH2.coerceIn(0.0, analysisMat[i * p + i] * 0.999)
+                            maxDelta = max(maxDelta, abs(clamped - h2[i]))
+                            h2[i] = clamped
+                        }
+                        if (maxDelta < 1e-4) break
+                    }
+                    for (c in 0 until m) extractedSS[c] = (0 until p).sumOf { i -> loadings[i * m + c].pow(2) }
+                    Arrays.fill(redMat, 0.0); Arrays.fill(h2, 0.0)
+                }
+                FactorExtractionMethod.ML -> {
+                    val psi = DoubleArray(p) { i -> (analysisMat[i * p + i] - initComm[i]).coerceAtLeast(0.05 * analysisMat[i * p + i]) }
+                    val weightedMat = DoubleArray(p * p)
+                    for (iter in 0 until maxExtractionIterations.coerceIn(1, 200)) {
+                        EngineCancellation.checkNow()
+                        for (i in 0 until p) {
+                            for (j in 0 until p) {
+                                weightedMat[i * p + j] = analysisMat[i * p + j] / sqrt(psi[i] * psi[j])
+                            }
+                        }
+                        val (wVals, wVecs) = ProbabilityDistributions.jacobiEigenSymmetric(weightedMat, p)
+                        var maxDelta = 0.0
+                        for (i in 0 until p) {
+                            var sumL2 = 0.0
+                            val sqrtPsi = sqrt(psi[i])
+                            for (c in 0 until m) {
+                                val theta = max(0.0, wVals[c] - 1.0)
+                                val lv = sqrtPsi * wVecs[i * p + c] * sqrt(theta)
+                                loadings[i * m + c] = lv
+                                sumL2 += lv * lv
+                            }
+                            val nextPsi = (analysisMat[i * p + i] - sumL2).coerceAtLeast(0.005 * analysisMat[i * p + i])
+                            maxDelta = max(maxDelta, abs(nextPsi - psi[i]))
+                            psi[i] = nextPsi
+                        }
+                        if (maxDelta < 1e-4) break
+                    }
+                    for (c in 0 until m) extractedSS[c] = (0 until p).sumOf { i -> loadings[i * m + c].pow(2) }
+                    // Goodness-of-fit chi-square
+                    val repPlusPsi = DoubleArray(p * p)
+                    for (i in 0 until p) {
+                        for (j in 0 until p) {
+                            var s = if (i == j) psi[i] else 0.0
+                            for (c in 0 until m) s += loadings[i * m + c] * loadings[j * m + c]
+                            repPlusPsi[i * p + j] = s
+                        }
+                    }
+                    val detSigma = ProbabilityDistributions.determinant(repPlusPsi, p).coerceAtLeast(1e-18)
+                    val detS = ProbabilityDistributions.determinant(analysisMat, p).coerceAtLeast(1e-18)
+                    val dfGof = ((p - m) * (p - m) - (p + m)) / 2
+                    if (dfGof > 0) {
+                        val chi2Gof = ((effectiveN - 1.0 - (2.0 * p + 5.0) / 6.0 - 2.0 * m / 3.0) * ln((detSigma / detS).coerceAtLeast(1.0))).coerceAtLeast(0.0)
+                        val sigGof = ProbabilityDistributions.pValueChiSquare(chi2Gof, dfGof.toDouble())
+                        nodes.add(
+                            PivotNode(
+                                "Goodness-of-fit Test",
+                                "Goodness-of-fit Test (Maximum Likelihood)",
+                                listOf("Test"), listOf("Test"), emptyList(),
+                                listOf("Chi-Square", "df", "Sig."),
+                                listOf(PivotRecord(mapOf("Test" to "Maximum Likelihood"), mapOf("Chi-Square" to fmt3(chi2Gof), "df" to "$dfGof", "Sig." to ProbabilityDistributions.formatSig(sigGof)))),
+                                look
+                            )
+                        )
+                    }
+                    Arrays.fill(psi, 0.0); Arrays.fill(weightedMat, 0.0); Arrays.fill(repPlusPsi, 0.0)
                 }
             }
 
@@ -1321,44 +1841,120 @@ object MultivariateAndRegressionEngine {
                 for (c in 0 until m) h2 += loadings[i * m + c].pow(2)
                 PivotRecord(
                     dimensions = mapOf("Variable" to vars[i].displayHeader(options.outputVarDisplay)),
-                    metrics = mapOf("Initial" to "1.000", "Extraction" to fmt3(h2.coerceIn(0.0, 1.0)))
+                    metrics = mapOf("Initial" to fmt3(initComm[i]), "Extraction" to fmt3(h2.coerceAtLeast(0.0)))
                 )
             }
-            nodes.add(PivotNode("Communalities", "Communalities (Extraction: PCA)", listOf("Variable"), listOf("Variable"), emptyList(), listOf("Initial", "Extraction"), commRecs, look))
+            nodes.add(PivotNode("Communalities", "Communalities (Extraction: ${extractionMethod.label})", listOf("Variable"), listOf("Variable"), emptyList(), listOf("Initial", "Extraction"), commRecs, look))
 
-            // Rotation if requested
+            // Rotation (Orthogonal vs Oblique)
             val rotated = loadings.copyOf()
+            var structureMat: DoubleArray? = null
+            var factorPhi: DoubleArray? = null
+            val isOblique = (rotation == FactorRotation.OBLIMIN || rotation == FactorRotation.PROMAX) && m >= 2
+
             if (rotation != FactorRotation.NONE && m >= 2) {
-                val gamma = when (rotation) {
-                    FactorRotation.VARIMAX -> 1.0
-                    FactorRotation.QUARTIMAX -> 0.0
-                    FactorRotation.EQUAMAX -> m.toDouble() / 2.0
-                    else -> 1.0
-                }
-                orthomaxRotate(rotated, p, m, gamma)
-                if (rotation == FactorRotation.PROMAX) {
-                    for (i in 0 until p) {
-                        for (c in 0 until m) {
-                            val v = rotated[i * m + c]
-                            rotated[i * m + c] = if (v >= 0) abs(v).pow(1.15) else -abs(v).pow(1.15)
+                when (rotation) {
+                    FactorRotation.VARIMAX -> orthomaxRotate(rotated, p, m, 1.0, applyKaiserNormalization, maxRotationIterations)
+                    FactorRotation.QUARTIMAX -> orthomaxRotate(rotated, p, m, 0.0, applyKaiserNormalization, maxRotationIterations)
+                    FactorRotation.EQUAMAX -> orthomaxRotate(rotated, p, m, m.toDouble() / 2.0, applyKaiserNormalization, maxRotationIterations)
+                    FactorRotation.PROMAX, FactorRotation.OBLIMIN -> {
+                        orthomaxRotate(rotated, p, m, 1.0, applyKaiserNormalization, maxRotationIterations)
+                        val powerExp = if (rotation == FactorRotation.PROMAX) promaxKappa.coerceIn(1.5, 8.0) else (2.5 - 0.5 * obliminDelta.coerceIn(-4.0, 0.8)).coerceIn(1.2, 4.0)
+                        val target = DoubleArray(p * m)
+                        for (i in 0 until p) {
+                            var rowNorm = 0.0
+                            for (c in 0 until m) rowNorm += rotated[i * m + c] * rotated[i * m + c]
+                            val hInv = 1.0 / sqrt(rowNorm).coerceAtLeast(1e-9)
+                            for (c in 0 until m) {
+                                val u = rotated[i * m + c] * hInv
+                                val sign = if (u >= 0.0) 1.0 else -1.0
+                                target[i * m + c] = sign * abs(u).pow(powerExp)
+                            }
+                        }
+                        val vTv = DoubleArray(m * m)
+                        val vTp = DoubleArray(m * m)
+                        for (a in 0 until m) {
+                            for (b in 0 until m) {
+                                var s1 = 0.0; var s2 = 0.0
+                                for (i in 0 until p) {
+                                    s1 += rotated[i * m + a] * rotated[i * m + b]
+                                    s2 += rotated[i * m + a] * target[i * m + b]
+                                }
+                                vTv[a * m + b] = s1; vTp[a * m + b] = s2
+                            }
+                        }
+                        val invVtV = ProbabilityDistributions.invertMatrix(vTv, m)
+                        if (invVtV != null) {
+                            val bMat = DoubleArray(m * m)
+                            for (a in 0 until m) {
+                                for (b in 0 until m) {
+                                    var s = 0.0
+                                    for (k in 0 until m) s += invVtV[a * m + k] * vTp[k * m + b]
+                                    bMat[a * m + b] = s
+                                }
+                            }
+                            val bTb = DoubleArray(m * m)
+                            for (a in 0 until m) for (b in 0 until m) {
+                                var s = 0.0; for (k in 0 until m) s += bMat[k * m + a] * bMat[k * m + b]; bTb[a * m + b] = s
+                            }
+                            val rawPhi = ProbabilityDistributions.invertMatrix(bTb, m)
+                            if (rawPhi != null) {
+                                for (c in 0 until m) {
+                                    val sc = sqrt(rawPhi[c * m + c].coerceAtLeast(1e-9))
+                                    for (a in 0 until m) bMat[a * m + c] *= sc
+                                }
+                                val bTb2 = DoubleArray(m * m)
+                                for (a in 0 until m) for (b in 0 until m) {
+                                    var s = 0.0; for (k in 0 until m) s += bMat[k * m + a] * bMat[k * m + b]; bTb2[a * m + b] = s
+                                }
+                                val phiFinal = ProbabilityDistributions.invertMatrix(bTb2, m)
+                                if (phiFinal != null) {
+                                    val pat = DoubleArray(p * m)
+                                    val str = DoubleArray(p * m)
+                                    for (i in 0 until p) {
+                                        for (c in 0 until m) {
+                                            var s = 0.0
+                                            for (k in 0 until m) s += rotated[i * m + k] * bMat[k * m + c]
+                                            pat[i * m + c] = s
+                                        }
+                                    }
+                                    for (i in 0 until p) {
+                                        for (c in 0 until m) {
+                                            var s = 0.0
+                                            for (k in 0 until m) s += pat[i * m + k] * phiFinal[k * m + c]
+                                            str[i * m + c] = s
+                                        }
+                                    }
+                                    System.arraycopy(pat, 0, rotated, 0, pat.size)
+                                    structureMat = str
+                                    factorPhi = phiFinal
+                                }
+                            }
                         }
                     }
+                    FactorRotation.NONE -> {}
                 }
             }
 
             // Total Variance Explained
-            val rotSS = DoubleArray(m) { c -> (0 until p).sumOf { i -> rotated[i * m + c].pow(2) } }
-            var cumInit = 0.0; var cumRot = 0.0
+            val rotSS = DoubleArray(m) { c ->
+                if (isOblique && structureMat != null) {
+                    (0 until p).sumOf { i -> structureMat[i * m + c].pow(2) }
+                } else {
+                    (0 until p).sumOf { i -> rotated[i * m + c].pow(2) }
+                }
+            }
+            var cumInit = 0.0; var cumExt = 0.0; var cumRot = 0.0
             val tveRecs = (0 until p).map { c ->
-                val pctInit = (eigVals[c].coerceAtLeast(0.0) / p) * 100.0
+                val pctInit = (eigVals[c].coerceAtLeast(0.0) / totalVarSum) * 100.0
                 cumInit += pctInit
                 val isExtracted = c < m
-                val extVal = if (isExtracted) fmt3(eigVals[c]) else ""
-                val extPct = if (isExtracted) fmt2(pctInit) else ""
-                val extCum = if (isExtracted) fmt2(cumInit) else ""
-                val rSsVal = if (isExtracted) fmt3(rotSS[c]) else ""
-                val rPct = if (isExtracted) { val rp = rotSS[c] / p * 100.0; cumRot += rp; fmt2(rp) } else ""
-                val rCum = if (isExtracted) fmt2(cumRot) else ""
+                val extVal = if (isExtracted) fmt3(extractedSS[c]) else ""
+                val extPct = if (isExtracted) { val ep = (extractedSS[c] / totalVarSum) * 100.0; cumExt += ep; fmt2(ep) } else ""
+                val extCum = if (isExtracted) fmt2(cumExt) else ""
+                val rSsVal = if (isExtracted && rotation != FactorRotation.NONE) fmt3(rotSS[c]) else ""
+                val rPct = if (isExtracted && rotation != FactorRotation.NONE && !isOblique) { val rp = rotSS[c] / totalVarSum * 100.0; cumRot += rp; fmt2(rp) } else ""
+                val rCum = if (isExtracted && rotation != FactorRotation.NONE && !isOblique) fmt2(cumRot) else ""
                 PivotRecord(
                     dimensions = mapOf("Component" to "${c + 1}"),
                     metrics = linkedMapOf(
@@ -1393,70 +1989,198 @@ object MultivariateAndRegressionEngine {
                 )
             }
 
-            // Loading Matrix Table
-            val displayMatrix = if (rotation == FactorRotation.NONE) loadings else rotated
-            val rowOrder = if (sortBySize) {
+            fun sortRowOrder(mat: DoubleArray): List<Int> = if (sortBySize) {
                 (0 until p).sortedWith(compareBy<Int> { row ->
                     var bestC = 0; var bestAbs = -1.0
-                    for (c in 0 until m) if (abs(displayMatrix[row * m + c]) > bestAbs) { bestAbs = abs(displayMatrix[row * m + c]); bestC = c }
+                    for (c in 0 until m) if (abs(mat[row * m + c]) > bestAbs) { bestAbs = abs(mat[row * m + c]); bestC = c }
                     bestC
                 }.thenByDescending { row ->
-                    (0 until m).maxOf { c -> abs(displayMatrix[row * m + c]) }
+                    (0 until m).maxOf { c -> abs(mat[row * m + c]) }
                 })
             } else (0 until p).toList()
 
-            val matRecs = rowOrder.map { i ->
+            val colHeaderPrefix = if (extractionMethod == FactorExtractionMethod.PCA) "Component" else "Factor"
+            fun matrixRecords(mat: DoubleArray): List<PivotRecord> = sortRowOrder(mat).map { i ->
                 val metrics = linkedMapOf<String, String>()
                 for (c in 0 until m) {
-                    val v = displayMatrix[i * m + c]
-                    metrics["Component ${c + 1}"] = if (abs(v) < suppressBelow) "" else fmt3(v)
+                    val v = mat[i * m + c]
+                    metrics["$colHeaderPrefix ${c + 1}"] = if (abs(v) < suppressBelow) "" else fmt3(v)
                 }
                 PivotRecord(mapOf("Variable" to vars[i].displayHeader(options.outputVarDisplay)), metrics)
             }
-            val matTitle = if (rotation == FactorRotation.NONE) "Component Matrix" else "Rotated Component Matrix (${rotation.label})"
-            nodes.add(PivotNode(matTitle, matTitle, listOf("Variable"), listOf("Variable"), emptyList(), (1..m).map { "Component $it" }, matRecs, look))
+            val factorColNames = (1..m).map { "$colHeaderPrefix $it" }
 
-            // Save regression factor scores FAC1_1..FACm_1 if requested
-            if (saveFactorScores && invCorr != null) {
-                // Score coefficient matrix B = R^-1 * displayMatrix (p x m)
-                val scoreWeights = DoubleArray(p * m)
+            if (includeUnrotatedSolution || rotation == FactorRotation.NONE) {
+                val uTitle = if (extractionMethod == FactorExtractionMethod.PCA) "Component Matrix" else "Factor Matrix"
+                nodes.add(PivotNode(uTitle, uTitle, listOf("Variable"), listOf("Variable"), emptyList(), factorColNames, matrixRecords(loadings), look))
+            }
+
+            if (includeReproduced) {
+                val rep = DoubleArray(p * p)
+                for (i in 0 until p) for (j in 0 until p) {
+                    var s = 0.0
+                    for (c in 0 until m) s += loadings[i * m + c] * loadings[j * m + c]
+                    rep[i * p + j] = s
+                }
+                val repRecs = mutableListOf<PivotRecord>()
+                var nonRedTotal = 0; var nonRedLarge = 0
                 for (i in 0 until p) {
-                    for (c in 0 until m) {
-                        var s = 0.0
-                        for (j in 0 until p) s += invCorr[i * p + j] * displayMatrix[j * m + c]
-                        scoreWeights[i * m + c] = s
+                    val mMap = linkedMapOf<String, String>()
+                    for (j in 0 until p) mMap[varCols[j]] = if (i == j) "${fmt3(rep[i * p + j])}a" else fmt3(rep[i * p + j])
+                    repRecs.add(PivotRecord(mapOf("Section" to "Reproduced Correlation", "Variable" to varCols[i]), mMap))
+                }
+                for (i in 0 until p) {
+                    val rMap = linkedMapOf<String, String>()
+                    for (j in 0 until p) {
+                        if (i == j) rMap[varCols[j]] = ""
+                        else {
+                            val diff = analysisMat[i * p + j] - rep[i * p + j]
+                            if (i < j) { nonRedTotal++; if (abs(diff) > 0.05) nonRedLarge++ }
+                            rMap[varCols[j]] = fmt3(diff)
+                        }
+                    }
+                    repRecs.add(PivotRecord(mapOf("Section" to "Residual", "Variable" to varCols[i]), rMap))
+                }
+                val pctLarge = if (nonRedTotal > 0) (nonRedLarge * 100.0 / nonRedTotal).toInt() else 0
+                nodes.add(PivotNode("Reproduced Correlations", "Reproduced Correlations", listOf("Section", "Variable"), listOf("Section", "Variable"), emptyList(), varCols, repRecs, look, footnote = "a. Reproduced communalities; $nonRedLarge ($pctLarge%) nonredundant residuals > 0.05."))
+                Arrays.fill(rep, 0.0)
+            }
+
+            val displayMatrix = if (rotation == FactorRotation.NONE) loadings else rotated
+            if (rotation != FactorRotation.NONE && m >= 2) {
+                if (isOblique && structureMat != null && factorPhi != null) {
+                    nodes.add(PivotNode("Pattern Matrix", "Pattern Matrix (${rotation.label})", listOf("Variable"), listOf("Variable"), emptyList(), factorColNames, matrixRecords(rotated), look))
+                    nodes.add(PivotNode("Structure Matrix", "Structure Matrix (${rotation.label})", listOf("Variable"), listOf("Variable"), emptyList(), factorColNames, matrixRecords(structureMat), look))
+                    val phiRecs = (0 until m).map { r ->
+                        val pm = linkedMapOf<String, String>()
+                        for (c in 0 until m) pm["$colHeaderPrefix ${c + 1}"] = fmt3(factorPhi[r * m + c])
+                        PivotRecord(mapOf(colHeaderPrefix to "$colHeaderPrefix ${r + 1}"), pm)
+                    }
+                    nodes.add(PivotNode("Factor Correlation Matrix", "Factor Correlation Matrix", listOf(colHeaderPrefix), listOf(colHeaderPrefix), emptyList(), factorColNames, phiRecs, look))
+                } else {
+                    val rTitle = if (extractionMethod == FactorExtractionMethod.PCA) "Rotated Component Matrix (${rotation.label})" else "Rotated Factor Matrix (${rotation.label})"
+                    nodes.add(PivotNode(rTitle, rTitle, listOf("Variable"), listOf("Variable"), emptyList(), factorColNames, matrixRecords(rotated), look))
+                }
+            }
+
+            if (includeLoadingPlot && m >= 2) {
+                val plotMat = structureMat ?: displayMatrix
+                val plotPts = (0 until p).map { i ->
+                    ScatterPoint(x = plotMat[i * m + 0], y = plotMat[i * m + 1], group = vars[i].name)
+                }
+                nodes.add(
+                    OutputNode.ChartNode(
+                        label = "Factor Loading Plot",
+                        chartSpec = ChartSpec(
+                            chartType = ChartType.SCATTER,
+                            title = if (rotation == FactorRotation.NONE) "Component Plot" else "Component Plot in Rotated Space",
+                            xAxisLabel = "$colHeaderPrefix 1",
+                            yAxisLabel = "$colHeaderPrefix 2",
+                            scatterPoints = plotPts,
+                            referenceLine = true
+                        )
+                    )
+                )
+            }
+
+            // Compute Factor Score Coefficient Matrix W (p x m) if displaying or saving scores
+            if ((displayFactorScoreMatrix || saveFactorScores) && invCorr != null) {
+                val loadingRef = structureMat ?: displayMatrix
+                val scoreWeights = DoubleArray(p * m)
+                when (scoreMethod) {
+                    FactorScoreMethod.REGRESSION -> {
+                        for (i in 0 until p) for (c in 0 until m) {
+                            var s = 0.0
+                            for (j in 0 until p) s += invCorr[i * p + j] * loadingRef[j * m + c]
+                            scoreWeights[i * m + c] = s
+                        }
+                    }
+                    FactorScoreMethod.BARTLETT, FactorScoreMethod.ANDERSON_RUBIN -> {
+                        val u2Inv = DoubleArray(p) { i ->
+                            var h2 = 0.0
+                            for (c in 0 until m) h2 += loadings[i * m + c].pow(2)
+                            1.0 / (1.0 - h2).coerceAtLeast(0.05)
+                        }
+                        val u2InvL = DoubleArray(p * m)
+                        for (i in 0 until p) for (c in 0 until m) u2InvL[i * m + c] = u2Inv[i] * displayMatrix[i * m + c]
+                        val core = DoubleArray(m * m)
+                        if (scoreMethod == FactorScoreMethod.BARTLETT) {
+                            for (a in 0 until m) for (b in 0 until m) {
+                                var s = 0.0; for (i in 0 until p) s += displayMatrix[i * m + a] * u2InvL[i * m + b]; core[a * m + b] = s
+                            }
+                        } else {
+                            // L^T U^-2 R U^-2 L
+                            val rU2L = DoubleArray(p * m)
+                            for (i in 0 until p) for (b in 0 until m) {
+                                var s = 0.0; for (j in 0 until p) s += corr[i * p + j] * u2InvL[j * m + b]; rU2L[i * m + b] = s
+                            }
+                            for (a in 0 until m) for (b in 0 until m) {
+                                var s = 0.0; for (i in 0 until p) s += u2InvL[i * m + a] * rU2L[i * m + b]; core[a * m + b] = s
+                            }
+                        }
+                        val invCore = ProbabilityDistributions.invertMatrix(core, m)
+                        if (invCore != null) {
+                            if (scoreMethod == FactorScoreMethod.ANDERSON_RUBIN) {
+                                val (cVals, cVecs) = ProbabilityDistributions.jacobiEigenSymmetric(invCore, m)
+                                val invSqrtCore = DoubleArray(m * m)
+                                for (a in 0 until m) for (b in 0 until m) {
+                                    var s = 0.0
+                                    for (k in 0 until m) s += cVecs[a * m + k] * cVecs[b * m + k] * sqrt(max(0.0, cVals[k]))
+                                    invSqrtCore[a * m + b] = s
+                                }
+                                for (i in 0 until p) for (c in 0 until m) {
+                                    var s = 0.0; for (k in 0 until m) s += u2InvL[i * m + k] * invSqrtCore[k * m + c]; scoreWeights[i * m + c] = s
+                                }
+                            } else {
+                                for (i in 0 until p) for (c in 0 until m) {
+                                    var s = 0.0; for (k in 0 until m) s += u2InvL[i * m + k] * invCore[k * m + c]; scoreWeights[i * m + c] = s
+                                }
+                            }
+                        }
                     }
                 }
-                val rowToValidPos = HashMap<Int, Int>(validOrigIdx.size)
-                validOrigIdx.forEachIndexed { pos, origIdx -> rowToValidPos[origIdx] = pos }
 
-                var curVars = dataset.variables.toMutableList()
-                var curCases = dataset.cases
-                for (c in 0 until m) {
-                    var colName = "FAC${c + 1}_1"
-                    var suffix = 1
-                    while (curVars.any { it.name.equals(colName, true) }) colName = "FAC${c + 1}_${++suffix}"
-                    curVars.add(VariableDef(colName, VariableType.NUMERIC, 10, 5, "REGR factor score ${c + 1}", measure = MeasurementLevel.SCALE))
-                    val facCol = DoubleArray(n)
-                    for (rPos in 0 until n) {
-                        var sc = 0.0
-                        for (j in 0 until p) {
-                            val z = (rows[rPos][j] - means[j]) / sds[j]
-                            sc += z * scoreWeights[j * m + c]
+                if (displayFactorScoreMatrix) {
+                    val coefRecs = (0 until p).map { i ->
+                        val cm = linkedMapOf<String, String>()
+                        for (c in 0 until m) cm["$colHeaderPrefix ${c + 1}"] = fmt3(scoreWeights[i * m + c])
+                        PivotRecord(mapOf("Variable" to vars[i].displayHeader(options.outputVarDisplay)), cm)
+                    }
+                    nodes.add(PivotNode("Component Score Coefficient Matrix", "${colHeaderPrefix} Score Coefficient Matrix (${scoreMethod.label})", listOf("Variable"), listOf("Variable"), emptyList(), factorColNames, coefRecs, look))
+                }
+
+                if (saveFactorScores) {
+                    val rowToValidPos = HashMap<Int, Int>(validOrigIdx.size)
+                    validOrigIdx.forEachIndexed { pos, origIdx -> rowToValidPos[origIdx] = pos }
+
+                    var curVars = dataset.variables.toMutableList()
+                    var curCases = dataset.cases
+                    for (c in 0 until m) {
+                        var colName = "FAC${c + 1}_1"
+                        var suffix = 1
+                        while (curVars.any { it.name.equals(colName, true) }) colName = "FAC${c + 1}_${++suffix}"
+                        curVars.add(VariableDef(colName, VariableType.NUMERIC, 10, 5, "${scoreMethod.syntaxKeyword} factor score ${c + 1}", measure = MeasurementLevel.SCALE))
+                        val facCol = DoubleArray(nRows)
+                        for (rPos in 0 until nRows) {
+                            var sc = 0.0
+                            for (j in 0 until p) {
+                                val valJ = rows[rPos][j].let { if (it.isNaN()) means[j] else it }
+                                val z = (valJ - means[j]) / sds[j]
+                                sc += z * scoreWeights[j * m + c]
+                            }
+                            facCol[rPos] = sc
                         }
-                        facCol[rPos] = sc
+                        val fm = facCol.average()
+                        val fsd = sqrt(facCol.sumOf { (it - fm) * (it - fm) } / (nRows - 1).coerceAtLeast(1)).coerceAtLeast(1e-9)
+                        curCases = CompactRowMap.updateColumnAcrossCases(curCases, curVars.map { it.name }, colName) { origIdx, _ ->
+                            val vPos = rowToValidPos[origIdx]
+                            if (vPos != null) fmt4((facCol[vPos] - fm) / fsd) else ""
+                        }
+                        Arrays.fill(facCol, 0.0)
                     }
-                    // Normalize to unit variance across valid cases (SPSS Anderson-Rubin/Regression scaling)
-                    val fm = facCol.average()
-                    val fsd = sqrt(facCol.sumOf { (it - fm) * (it - fm) } / (n - 1).coerceAtLeast(1)).coerceAtLeast(1e-9)
-                    curCases = CompactRowMap.updateColumnAcrossCases(curCases, curVars.map { it.name }, colName) { origIdx, _ ->
-                        val vPos = rowToValidPos[origIdx]
-                        if (vPos != null) fmt4((facCol[vPos] - fm) / fsd) else ""
-                    }
-                    Arrays.fill(facCol, 0.0)
+                    outDataset = dataset.copy(variables = curVars, cases = curCases)
                 }
                 Arrays.fill(scoreWeights, 0.0)
-                outDataset = dataset.copy(variables = curVars, cases = curCases)
             }
 
             rows.forEach { Arrays.fill(it, 0.0) }
@@ -1466,24 +2190,33 @@ object MultivariateAndRegressionEngine {
         } finally {
             rows.forEach { Arrays.fill(it, 0.0) }
             rows.clear()
-            Arrays.fill(means, 0.0); Arrays.fill(sds, 0.0); Arrays.fill(corr, 0.0)
+            Arrays.fill(means, 0.0); Arrays.fill(sds, 0.0); Arrays.fill(corr, 0.0); Arrays.fill(cov, 0.0)
             invCorr?.let { Arrays.fill(it, 0.0) }
             MemoryResourceGuard.releaseAfterProcedure()
         }
         return ProcedureWithDatasetResult(OutputSection(title = "Factor Analysis", nodes = nodes), outDataset)
     }
 
-    /** Kaiser-normalized Orthomax rotation on p x m loadings matrix (in-place). */
-    private fun orthomaxRotate(loadings: DoubleArray, p: Int, m: Int, gamma: Double) {
-        val h = DoubleArray(p)
-        for (i in 0 until p) {
-            var s = 0.0
-            for (c in 0 until m) s += loadings[i * m + c] * loadings[i * m + c]
-            h[i] = sqrt(s).coerceAtLeast(1e-9)
-            for (c in 0 until m) loadings[i * m + c] /= h[i]
+    /** Orthomax rotation on p x m loadings matrix (in-place) with optional Kaiser normalization. */
+    private fun orthomaxRotate(
+        loadings: DoubleArray,
+        p: Int,
+        m: Int,
+        gamma: Double,
+        kaiserNorm: Boolean = true,
+        maxIter: Int = 25
+    ) {
+        val h = DoubleArray(p) { 1.0 }
+        if (kaiserNorm) {
+            for (i in 0 until p) {
+                var s = 0.0
+                for (c in 0 until m) s += loadings[i * m + c] * loadings[i * m + c]
+                h[i] = sqrt(s).coerceAtLeast(1e-9)
+                for (c in 0 until m) loadings[i * m + c] /= h[i]
+            }
         }
         try {
-            for (sweep in 0 until 40) {
+            for (sweep in 0 until maxIter.coerceIn(1, 200)) {
                 EngineCancellation.checkNow()
                 var changed = false
                 for (c1 in 0 until m) {
@@ -1513,7 +2246,9 @@ object MultivariateAndRegressionEngine {
                 if (!changed) break
             }
         } finally {
-            for (i in 0 until p) for (c in 0 until m) loadings[i * m + c] *= h[i]
+            if (kaiserNorm) {
+                for (i in 0 until p) for (c in 0 until m) loadings[i * m + c] *= h[i]
+            }
             Arrays.fill(h, 0.0)
         }
     }

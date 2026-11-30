@@ -1171,6 +1171,141 @@ object ExtendedDataTransformEngine {
         )
     }
 
+    enum class DummyReferenceMode(val label: String) {
+        ALL_CATEGORIES("Create dummy variables for all categories"),
+        OMIT_FIRST("Omit first category (lowest value)"),
+        OMIT_LAST("Omit last category (highest value)"),
+        OMIT_SPECIFIED("Omit specified value")
+    }
+
+    fun runCreateDummyVariables(
+        dataset: Dataset,
+        sourceVars: List<String>,
+        rootNamesOrPrefix: String,
+        referenceMode: DummyReferenceMode = DummyReferenceMode.ALL_CATEGORIES,
+        referenceValue: String = "",
+        options: AppOptions,
+        syntaxUsed: String
+    ): ProcedureWithDatasetResult {
+        val look = PredefinedTableLooks.byId(options.defaultTableLookId)
+        val vars = sourceVars.mapNotNull { dataset.getVariable(it) }
+        val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Create Dummy Variables"))
+        if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
+        if (vars.isEmpty()) {
+            nodes.add(OutputNode.TextNode(title = "Warning", body = "Select at least one variable."))
+            return ProcedureWithDatasetResult(OutputSection(title = "Create Dummy Variables", nodes = nodes), dataset)
+        }
+
+        val roots = rootNamesOrPrefix.split(Regex("[\\s,;]+")).map { it.trim() }.filter { it.isNotBlank() }
+        val n = dataset.cases.size
+        val currentVars = dataset.variables.toMutableList()
+        val columnUpdates = LinkedHashMap<String, Array<String>>()
+        val summaryRecords = mutableListOf<PivotRecord>()
+
+        vars.forEachIndexed { vIdx, srcVar ->
+            val root = roots.getOrNull(vIdx) ?: roots.firstOrNull()?.let { if (vars.size > 1) "${it}_${srcVar.name}" else it } ?: srcVar.name
+            val rawKeys = LinkedHashSet<String>()
+            for (rIdx in 0 until n) {
+                EngineCancellation.checkInterrupt(rIdx)
+                val raw = dataset.cases[rIdx][srcVar.name]
+                if (!srcVar.isMissingValue(raw)) {
+                    rawKeys.add(raw.orEmpty().trim())
+                }
+            }
+            val sortedKeys = if (srcVar.type.isNumericLike) {
+                EngineOptimizations.sortedWithNumericKeys(rawKeys)
+            } else {
+                rawKeys.sorted()
+            }
+            if (sortedKeys.isEmpty()) return@forEachIndexed
+
+            val omittedKey: String? = when (referenceMode) {
+                DummyReferenceMode.ALL_CATEGORIES -> null
+                DummyReferenceMode.OMIT_FIRST -> sortedKeys.first()
+                DummyReferenceMode.OMIT_LAST -> sortedKeys.last()
+                DummyReferenceMode.OMIT_SPECIFIED -> {
+                    val specTrim = referenceValue.trim()
+                    val specNum = com.example.model.toLocalizedDoubleOrNull(specTrim)
+                    sortedKeys.firstOrNull { k ->
+                        k == specTrim || (specNum != null && com.example.model.toLocalizedDoubleOrNull(k) == specNum)
+                    }
+                }
+            }
+
+            val keysToCreate = sortedKeys.filterNot { it == omittedKey }
+            keysToCreate.forEachIndexed { kIdx, catKey ->
+                val dummyName = uniqueVarName("${root}_${kIdx + 1}", currentVars)
+                val catLabel = srcVar.formatValue(catKey, true)
+                val dummyDef = VariableDef(
+                    name = dummyName,
+                    type = VariableType.NUMERIC,
+                    width = 4,
+                    decimals = 0,
+                    label = "${srcVar.name}=$catLabel",
+                    valueLabels = mapOf("0" to "No / Other", "1" to catLabel),
+                    measure = MeasurementLevel.NOMINAL
+                )
+                currentVars.add(dummyDef)
+                val colArr = Array(n) { rIdx ->
+                    EngineCancellation.checkInterrupt(rIdx)
+                    val raw = dataset.cases[rIdx][srcVar.name]
+                    if (srcVar.isMissingValue(raw)) "." else {
+                        val trimmed = raw.orEmpty().trim()
+                        val matches = if (srcVar.type.isNumericLike) {
+                            val d1 = com.example.model.toLocalizedDoubleOrNull(trimmed)
+                            val d2 = com.example.model.toLocalizedDoubleOrNull(catKey)
+                            trimmed == catKey || (d1 != null && d2 != null && d1 == d2)
+                        } else trimmed == catKey
+                        if (matches) "1" else "0"
+                    }
+                }
+                columnUpdates[dummyName] = colArr
+                summaryRecords.add(
+                    PivotRecord(
+                        dimensions = mapOf("Source Variable" to srcVar.name, "Category" to catLabel),
+                        metrics = mapOf("Dummy Variable" to dummyName, "Coded As 1" to catKey)
+                    )
+                )
+            }
+        }
+
+        val allVarNames = currentVars.map { it.name }
+        val colIndex = CompactRowMap.buildIndex(allVarNames)
+        val newCases = ArrayList<Map<String, String>>(n)
+        for (rIdx in 0 until n) {
+            EngineCancellation.checkInterrupt(rIdx)
+            val row = dataset.cases[rIdx]
+            val arr = Array(allVarNames.size) { cIdx ->
+                val vName = allVarNames[cIdx]
+                columnUpdates[vName]?.get(rIdx) ?: row[vName].orEmpty()
+            }
+            newCases.add(CompactRowMap(colIndex, arr))
+        }
+
+        if (summaryRecords.isNotEmpty()) {
+            nodes.add(
+                OutputNode.PivotTableNode(
+                    label = "Created Dummy Variables",
+                    title = "Created Dummy Variables",
+                    allDimensions = listOf("Source Variable", "Category"),
+                    rowDimensions = listOf("Source Variable", "Category"),
+                    colDimensions = emptyList(),
+                    metricColumns = listOf("Dummy Variable", "Coded As 1"),
+                    records = summaryRecords,
+                    tableLookStyle = look
+                )
+            )
+        } else {
+            nodes.add(OutputNode.TextNode(title = "Notice", body = "No dummy variables were created."))
+        }
+
+        MemoryResourceGuard.releaseAfterProcedure()
+        return ProcedureWithDatasetResult(
+            section = OutputSection(title = "Create Dummy Variables", nodes = nodes),
+            updatedDataset = dataset.copy(variables = currentVars, cases = newCases)
+        )
+    }
+
     private fun uniqueVarName(base: String, existing: List<VariableDef>): String {
         val clean = base.replace(Regex("[^A-Za-z0-9_@#$.]"), "_").ifBlank { "var" }.take(56)
         if (existing.none { it.name.equals(clean, ignoreCase = true) }) return clean

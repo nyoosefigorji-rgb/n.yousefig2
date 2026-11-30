@@ -89,6 +89,18 @@ fun FrequenciesDialog(
             Checkbox(checked = displayTables, onCheckedChange = { displayTables = it })
             Text("Display frequency tables", style = MaterialTheme.typography.bodyMedium)
         }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clickable {
+                statsCfg = statsCfg.copy(createApaStyleTables = !statsCfg.createApaStyleTables)
+            }
+        ) {
+            Checkbox(
+                checked = statsCfg.createApaStyleTables,
+                onCheckedChange = { statsCfg = statsCfg.copy(createApaStyleTables = it) }
+            )
+            Text("Create APA style tables", style = MaterialTheme.typography.bodyMedium)
+        }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SpssSubDialogButton(
@@ -112,6 +124,8 @@ fun FrequenciesDialog(
         FreqSub.STATISTICS -> {
             var draft by remember(statsCfg) { mutableStateOf(statsCfg) }
             var pctStr by remember(statsCfg) { mutableStateOf(statsCfg.customPercentiles.joinToString(", ")) }
+            var useCutPoints by remember(statsCfg) { mutableStateOf(statsCfg.cutPointsEqualGroups != null) }
+            var cutPointsText by remember(statsCfg) { mutableStateOf((statsCfg.cutPointsEqualGroups ?: 10).toString()) }
             SpssSubDialog(
                 title = "Frequencies: Statistics",
                 onDismiss = { activeSub = FreqSub.NONE },
@@ -121,7 +135,13 @@ fun FrequenciesDialog(
                         .filter { it > 0.0 && it < 100.0 }
                         .distinct()
                         .sorted()
-                    statsCfg = draft.copy(customPercentiles = customPcts)
+                    val cutN = if (useCutPoints) {
+                        com.example.model.toLocalizedIntOrNull(cutPointsText)?.coerceIn(2, 25) ?: 10
+                    } else null
+                    statsCfg = draft.copy(
+                        customPercentiles = customPcts,
+                        cutPointsEqualGroups = cutN
+                    )
                     activeSub = FreqSub.NONE
                 }
             ) {
@@ -133,6 +153,9 @@ fun FrequenciesDialog(
                 Row(Modifier.fillMaxWidth()) {
                     CheckOption("Mode", draft.mode, Modifier.weight(1f)) { draft = draft.copy(mode = it) }
                     CheckOption("Sum", draft.sum, Modifier.weight(1f)) { draft = draft.copy(sum = it) }
+                }
+                CheckOption("Values are group midpoints", draft.valuesAreGroupMidpoints, Modifier.fillMaxWidth()) {
+                    draft = draft.copy(valuesAreGroupMidpoints = it)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Dispersion & Distribution", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -155,6 +178,22 @@ fun FrequenciesDialog(
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Percentile Values", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 CheckOption("Quartiles (25th, 50th, 75th)", draft.quartiles, Modifier.fillMaxWidth()) { draft = draft.copy(quartiles = it) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    CheckOption("Cut points for equal groups:", useCutPoints, Modifier.weight(1.3f)) { useCutPoints = it }
+                    if (useCutPoints) {
+                        OutlinedTextField(
+                            value = cutPointsText,
+                            onValueChange = { cutPointsText = it },
+                            singleLine = true,
+                            label = { Text("Groups") },
+                            modifier = Modifier.weight(0.7f)
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = pctStr,
                     onValueChange = { pctStr = it },
@@ -371,7 +410,14 @@ fun CrosstabsDialog(
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
+        CheckOption("Display clustered bar charts", cellsCfg.displayClusteredBarCharts, Modifier.fillMaxWidth()) {
+            cellsCfg = cellsCfg.copy(displayClusteredBarCharts = it)
+        }
+        CheckOption("Suppress tables", cellsCfg.suppressTables, Modifier.fillMaxWidth()) {
+            cellsCfg = cellsCfg.copy(suppressTables = it)
+        }
+        Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SpssSubDialogButton(
                 label = "Statistics...",
@@ -407,11 +453,13 @@ fun CrosstabsDialog(
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Nominal", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                CheckOption("Contingency coefficient", draft.includeContingency, Modifier.fillMaxWidth()) {
-                    draft = draft.copy(includeContingency = it)
+                Row(Modifier.fillMaxWidth()) {
+                    CheckOption("Contingency coeff.", draft.includeContingency, Modifier.weight(1f)) { draft = draft.copy(includeContingency = it) }
+                    CheckOption("Phi & Cramér's V", draft.includePhiCramer, Modifier.weight(1f)) { draft = draft.copy(includePhiCramer = it) }
                 }
-                CheckOption("Phi and Cramér's V", draft.includePhiCramer, Modifier.fillMaxWidth()) {
-                    draft = draft.copy(includePhiCramer = it)
+                Row(Modifier.fillMaxWidth()) {
+                    CheckOption("Lambda", draft.includeLambda, Modifier.weight(1f)) { draft = draft.copy(includeLambda = it) }
+                    CheckOption("Uncertainty coeff.", draft.includeUncertaintyCoeff, Modifier.weight(1f)) { draft = draft.copy(includeUncertaintyCoeff = it) }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Ordinal", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -436,17 +484,28 @@ fun CrosstabsDialog(
                 CheckOption("Risk (Odds Ratio & Relative Risk, 2x2)", draft.includeRisk, Modifier.fillMaxWidth()) {
                     draft = draft.copy(includeRisk = it)
                 }
+                CheckOption("McNemar (2x2 paired test)", draft.includeMcNemar, Modifier.fillMaxWidth()) {
+                    draft = draft.copy(includeMcNemar = it)
+                }
+                CheckOption("Cochran's and Mantel-Haenszel statistics", draft.includeCochranMantelHaenszel, Modifier.fillMaxWidth()) {
+                    draft = draft.copy(includeCochranMantelHaenszel = it)
+                }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 SpssAlphaCiSelector(alpha = draft.alpha, onAlphaChange = { draft = draft.copy(alpha = it) }, showAsConfidence = false)
             }
         }
         CrossSub.CELLS -> {
             var draft by remember(cellsCfg) { mutableStateOf(cellsCfg) }
+            var hideSmall by remember(cellsCfg) { mutableStateOf(cellsCfg.hideSmallCountsLessThan != null) }
+            var hideThreshText by remember(cellsCfg) { mutableStateOf((cellsCfg.hideSmallCountsLessThan ?: 5).toString()) }
             SpssSubDialog(
                 title = "Crosstabs: Cell Display",
                 onDismiss = { activeSub = CrossSub.NONE },
                 onContinue = {
-                    cellsCfg = draft
+                    val thresh = if (hideSmall) {
+                        com.example.model.toLocalizedIntOrNull(hideThreshText)?.coerceIn(2, 1000) ?: 5
+                    } else null
+                    cellsCfg = draft.copy(hideSmallCountsLessThan = thresh)
                     activeSub = CrossSub.NONE
                 }
             ) {
@@ -454,6 +513,22 @@ fun CrosstabsDialog(
                 Row(Modifier.fillMaxWidth()) {
                     CheckOption("Observed", draft.observedCount, Modifier.weight(1f)) { draft = draft.copy(observedCount = it) }
                     CheckOption("Expected", draft.expectedCount, Modifier.weight(1f)) { draft = draft.copy(expectedCount = it) }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    CheckOption("Hide small counts (< N):", hideSmall, Modifier.weight(1.3f)) { hideSmall = it }
+                    if (hideSmall) {
+                        OutlinedTextField(
+                            value = hideThreshText,
+                            onValueChange = { hideThreshText = it },
+                            singleLine = true,
+                            label = { Text("Less than") },
+                            modifier = Modifier.weight(0.7f)
+                        )
+                    }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Percentages", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -468,6 +543,9 @@ fun CrosstabsDialog(
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 CheckOption("Compare column proportions (z-tests, Bonferroni)", draft.compareColProps, Modifier.fillMaxWidth()) {
                     draft = draft.copy(compareColProps = it)
+                }
+                CheckOption("Create APA style table", draft.createApaStyleTable, Modifier.fillMaxWidth()) {
+                    draft = draft.copy(createApaStyleTable = it)
                 }
             }
         }

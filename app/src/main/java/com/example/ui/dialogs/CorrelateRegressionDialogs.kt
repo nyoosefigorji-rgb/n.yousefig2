@@ -34,18 +34,37 @@ import com.example.engine.CorrCoefficient
 import com.example.engine.LinearRegressionSaveConfig
 import com.example.engine.NonlinearPreset
 import com.example.engine.RegressionMethod
+import com.example.engine.SpearmanCiMethod
 import com.example.model.AppOptions
 import com.example.model.Dataset
 import java.util.Locale
 
 private enum class LinRegSub { NONE, STATISTICS, PLOTS, SAVE, OPTIONS }
+private enum class BivCorrSub { NONE, OPTIONS, CI }
+
+data class BivariateCorrUiConfig(
+    val vars: List<String>,
+    val coefficients: Set<CorrCoefficient>,
+    val twoTailed: Boolean = true,
+    val flagSignificant: Boolean = true,
+    val alpha: Double = 0.05,
+    val excludeListwise: Boolean = false,
+    val includeDescriptives: Boolean = false,
+    val includeCovariances: Boolean = false,
+    val showLowerTriangleOnly: Boolean = false,
+    val showDiagonal: Boolean = true,
+    val estimateConfidenceIntervals: Boolean = false,
+    val ciLevel: Double = 0.95,
+    val pearsonBiasAdjustment: Boolean = false,
+    val spearmanCiMethod: SpearmanCiMethod = SpearmanCiMethod.FIELLER
+)
 
 @Composable
 fun BivariateCorrDialog(
     dataset: Dataset,
     options: AppOptions,
     onDismiss: () -> Unit,
-    onRun: (List<String>, Set<CorrCoefficient>, Boolean, Boolean, Double, Boolean, Boolean, Boolean) -> Unit,
+    onRun: (BivariateCorrUiConfig) -> Unit,
     onPasteSyntax: (String) -> Unit
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
@@ -53,24 +72,49 @@ fun BivariateCorrDialog(
     var coefs by remember { mutableStateOf(setOf(CorrCoefficient.PEARSON)) }
     var twoTailed by remember { mutableStateOf(true) }
     var flagSig by remember(options.highlightSigAtAlpha) { mutableStateOf(options.highlightSigAtAlpha) }
+    var showLowerTriangle by remember { mutableStateOf(false) }
+    var showDiagonal by remember { mutableStateOf(true) }
     var alpha by remember(options.defaultAlpha) { mutableStateOf(options.defaultAlpha) }
     var excludeListwise by remember(options.defaultMissingPairwise) { mutableStateOf(!options.defaultMissingPairwise) }
     var incDesc by remember { mutableStateOf(false) }
     var incCov by remember { mutableStateOf(false) }
-    var showOptions by remember { mutableStateOf(false) }
+    var estCi by remember { mutableStateOf(false) }
+    var ciLevel by remember(options.defaultAlpha) { mutableStateOf(1.0 - options.defaultAlpha) }
+    var biasAdj by remember { mutableStateOf(false) }
+    var spearmanMethod by remember { mutableStateOf(SpearmanCiMethod.FIELLER) }
+    var activeSub by remember { mutableStateOf(BivCorrSub.NONE) }
+
+    fun currentConfig() = BivariateCorrUiConfig(
+        vars = selectedVars,
+        coefficients = coefs,
+        twoTailed = twoTailed,
+        flagSignificant = flagSig,
+        alpha = alpha,
+        excludeListwise = excludeListwise,
+        includeDescriptives = incDesc,
+        includeCovariances = incCov,
+        showLowerTriangleOnly = showLowerTriangle,
+        showDiagonal = if (showLowerTriangle) showDiagonal else true,
+        estimateConfidenceIntervals = estCi,
+        ciLevel = ciLevel,
+        pearsonBiasAdjustment = biasAdj,
+        spearmanCiMethod = spearmanMethod
+    )
 
     SpssDialogShell(
         title = "Bivariate Correlations",
         subtitle = "Analyze > Correlate > Bivariate...",
         onDismiss = onDismiss,
         okEnabled = selectedVars.size >= 2 && coefs.isNotEmpty(),
-        onOk = { onRun(selectedVars, coefs, twoTailed, flagSig, alpha, excludeListwise, incDesc, incCov) },
+        onOk = { onRun(currentConfig()) },
         onPaste = {
             val statsToks = buildList { if (incDesc) add("DESCRIPTIVES"); if (incCov) add("XPROD") }
             val statsLine = if (statsToks.isNotEmpty()) "\n  /STATISTICS=${statsToks.joinToString(" ")}" else ""
+            val ciLine = if (estCi) "\n  /CI CILEVEL(${String.format(Locale.US, "%.1f", ciLevel * 100.0)}) BIAS(${if (biasAdj) "TRUE" else "FALSE"})" else ""
+            val triLine = if (showLowerTriangle) "\n  /FORMAT=LOWER${if (showDiagonal) "" else " NODIAG"}" else ""
             val missLine = if (excludeListwise) "\n  /MISSING=LISTWISE." else "\n  /MISSING=PAIRWISE."
             onPasteSyntax(
-                "CORRELATIONS\n  /VARIABLES=${selectedVars.joinToString(" ")}\n  /PRINT=${if (twoTailed) "TWOTAIL" else "ONETAIL"} ${if (flagSig) "SIG" else "NOSIG"}$statsLine$missLine"
+                "CORRELATIONS\n  /VARIABLES=${selectedVars.joinToString(" ")}\n  /PRINT=${if (twoTailed) "TWOTAIL" else "ONETAIL"} ${if (flagSig) "SIG" else "NOSIG"}$statsLine$ciLine$triLine$missLine"
             )
         },
         onReset = {
@@ -78,10 +122,16 @@ fun BivariateCorrDialog(
             coefs = setOf(CorrCoefficient.PEARSON)
             twoTailed = true
             flagSig = options.highlightSigAtAlpha
+            showLowerTriangle = false
+            showDiagonal = true
             alpha = options.defaultAlpha
             excludeListwise = !options.defaultMissingPairwise
             incDesc = false
             incCov = false
+            estCi = false
+            ciLevel = 1.0 - options.defaultAlpha
+            biasAdj = false
+            spearmanMethod = SpearmanCiMethod.FIELLER
         }
     ) {
         MultiVariableTransferBox(
@@ -112,45 +162,95 @@ fun BivariateCorrDialog(
             }
         }
         DialogCheckboxRow("Flag significant correlations (* p<.05, ** p<.01)", flagSig) { flagSig = it }
+        DialogCheckboxRow("Show only the lower triangle", showLowerTriangle) { showLowerTriangle = it }
+        if (showLowerTriangle) {
+            DialogCheckboxRow("Show diagonal", showDiagonal) { showDiagonal = it }
+        }
         Spacer(Modifier.height(6.dp))
-        SpssSubDialogButton(
-            label = "Options...",
-            badge = "α=${String.format(Locale.US, "%.2f", alpha).removePrefix("0")}",
-            onClick = { showOptions = true },
-            modifier = Modifier.fillMaxWidth(),
-            testTag = "bivar_corr_options_btn"
-        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SpssSubDialogButton(
+                label = "Confidence Interval...",
+                badge = if (estCi) "${(ciLevel * 100.0).toInt()}%" else null,
+                onClick = { activeSub = BivCorrSub.CI },
+                modifier = Modifier.weight(1f),
+                testTag = "bivar_corr_ci_btn"
+            )
+            SpssSubDialogButton(
+                label = "Options...",
+                badge = "α=${String.format(Locale.US, "%.2f", alpha).removePrefix("0")}",
+                onClick = { activeSub = BivCorrSub.OPTIONS },
+                modifier = Modifier.weight(1f),
+                testTag = "bivar_corr_options_btn"
+            )
+        }
     }
 
-    if (showOptions) {
-        var dDesc by remember(incDesc) { mutableStateOf(incDesc) }
-        var dCov by remember(incCov) { mutableStateOf(incCov) }
-        var dListwise by remember(excludeListwise) { mutableStateOf(excludeListwise) }
-        var dAlpha by remember(alpha) { mutableStateOf(alpha) }
-        SpssSubDialog(
-            title = "Bivariate Correlations: Options",
-            onDismiss = { showOptions = false },
-            onContinue = {
-                incDesc = dDesc; incCov = dCov; excludeListwise = dListwise; alpha = dAlpha
-                showOptions = false
+    when (activeSub) {
+        BivCorrSub.OPTIONS -> {
+            var dDesc by remember(incDesc) { mutableStateOf(incDesc) }
+            var dCov by remember(incCov) { mutableStateOf(incCov) }
+            var dListwise by remember(excludeListwise) { mutableStateOf(excludeListwise) }
+            var dAlpha by remember(alpha) { mutableStateOf(alpha) }
+            SpssSubDialog(
+                title = "Bivariate Correlations: Options",
+                onDismiss = { activeSub = BivCorrSub.NONE },
+                onContinue = {
+                    incDesc = dDesc; incCov = dCov; excludeListwise = dListwise; alpha = dAlpha
+                    activeSub = BivCorrSub.NONE
+                }
+            ) {
+                Text("Statistics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                DialogCheckboxRow("Means and standard deviations", dDesc) { dDesc = it }
+                DialogCheckboxRow("Cross-product deviations and covariances", dCov) { dCov = it }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Missing Values", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { dListwise = false }) {
+                    RadioButton(selected = !dListwise, onClick = { dListwise = false })
+                    Text("Exclude cases pairwise", style = MaterialTheme.typography.bodySmall)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { dListwise = true }) {
+                    RadioButton(selected = dListwise, onClick = { dListwise = true })
+                    Text("Exclude cases listwise", style = MaterialTheme.typography.bodySmall)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                SpssAlphaCiSelector(alpha = dAlpha, onAlphaChange = { dAlpha = it }, showAsConfidence = false)
             }
-        ) {
-            Text("Statistics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            DialogCheckboxRow("Means and standard deviations", dDesc) { dDesc = it }
-            DialogCheckboxRow("Cross-product deviations and covariances", dCov) { dCov = it }
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            Text("Missing Values", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { dListwise = false }) {
-                RadioButton(selected = !dListwise, onClick = { dListwise = false })
-                Text("Exclude cases pairwise", style = MaterialTheme.typography.bodySmall)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { dListwise = true }) {
-                RadioButton(selected = dListwise, onClick = { dListwise = true })
-                Text("Exclude cases listwise", style = MaterialTheme.typography.bodySmall)
-            }
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            SpssAlphaCiSelector(alpha = dAlpha, onAlphaChange = { dAlpha = it }, showAsConfidence = false)
         }
+        BivCorrSub.CI -> {
+            var dEst by remember(estCi) { mutableStateOf(estCi) }
+            var dAlpha by remember(ciLevel) { mutableStateOf(1.0 - ciLevel) }
+            var dBias by remember(biasAdj) { mutableStateOf(biasAdj) }
+            var dSpearman by remember(spearmanMethod) { mutableStateOf(spearmanMethod) }
+            SpssSubDialog(
+                title = "Bivariate Correlations: Confidence Intervals",
+                onDismiss = { activeSub = BivCorrSub.NONE },
+                onContinue = {
+                    estCi = dEst
+                    ciLevel = (1.0 - dAlpha).coerceIn(0.50, 0.999)
+                    biasAdj = dBias
+                    spearmanMethod = dSpearman
+                    activeSub = BivCorrSub.NONE
+                }
+            ) {
+                DialogCheckboxRow("Estimate confidence intervals of bivariate correlation parameters", dEst) { dEst = it }
+                if (dEst) {
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    SpssAlphaCiSelector(alpha = dAlpha, onAlphaChange = { dAlpha = it }, showAsConfidence = true)
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    Text("Pearson Correlation", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    DialogCheckboxRow("Bias adjustment", dBias) { dBias = it }
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    Text("Spearman's rho variance estimation", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    SpearmanCiMethod.entries.forEach { sm ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { dSpearman = sm }) {
+                            RadioButton(selected = dSpearman == sm, onClick = { dSpearman = sm })
+                            Text(sm.label, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+        BivCorrSub.NONE -> {}
     }
 }
 
@@ -253,30 +353,39 @@ fun PartialCorrDialog(
     }
 }
 
+data class LinearRegressionUiConfig(
+    val depVar: String,
+    val blocks: List<List<String>>,
+    val method: RegressionMethod = RegressionMethod.ENTER,
+    val caseLabelsVar: String? = null,
+    val includeEstimates: Boolean = true,
+    val includeModelFit: Boolean = true,
+    val includeCovarianceMatrix: Boolean = false,
+    val includeCollinearityDiagnostics: Boolean = false,
+    val vif: Boolean = true,
+    val dw: Boolean = true,
+    val r2Change: Boolean = true,
+    val ci: Boolean = true,
+    val entryAlpha: Double = 0.05,
+    val removalAlpha: Double = 0.10,
+    val confidenceLevel: Double = 0.95,
+    val includeConstant: Boolean = true,
+    val includeDescriptives: Boolean = false,
+    val includePartPartial: Boolean = true,
+    val includeScatterZresidZpred: Boolean = false,
+    val includeHistPlot: Boolean = false,
+    val includeNormalPpPlot: Boolean = false,
+    val includeCasewiseOutliers: Boolean = false,
+    val missingMode: String = "LISTWISE",
+    val saveConfig: LinearRegressionSaveConfig = LinearRegressionSaveConfig()
+)
+
 @Composable
 fun LinearRegressionDialog(
     dataset: Dataset,
     options: AppOptions,
     onDismiss: () -> Unit,
-    onRun: (
-        depVar: String,
-        blocks: List<List<String>>,
-        method: RegressionMethod,
-        vif: Boolean,
-        dw: Boolean,
-        r2Change: Boolean,
-        ci: Boolean,
-        entryAlpha: Double,
-        removalAlpha: Double,
-        confidenceLevel: Double,
-        includeConstant: Boolean,
-        includeDescriptives: Boolean,
-        includePartPartial: Boolean,
-        includeResidualPlots: Boolean,
-        includeCasewiseOutliers: Boolean,
-        missingMode: String,
-        saveConfig: LinearRegressionSaveConfig
-    ) -> Unit,
+    onRun: (LinearRegressionUiConfig) -> Unit,
     onPasteSyntax: (String) -> Unit
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
@@ -284,7 +393,12 @@ fun LinearRegressionDialog(
     var blocks by remember { mutableStateOf(listOf(emptyList<String>())) }
     var activeBlock by remember { mutableIntStateOf(0) }
     var method by remember { mutableStateOf(RegressionMethod.ENTER) }
+    var caseLabelsVar by remember { mutableStateOf<String?>(null) }
 
+    var incEstimates by remember { mutableStateOf(true) }
+    var incModelFit by remember { mutableStateOf(true) }
+    var incCovMat by remember { mutableStateOf(false) }
+    var incCollinDiag by remember { mutableStateOf(false) }
     var showVif by remember { mutableStateOf(true) }
     var showDw by remember { mutableStateOf(true) }
     var showR2Change by remember { mutableStateOf(true) }
@@ -292,7 +406,9 @@ fun LinearRegressionDialog(
     var incDescriptives by remember { mutableStateOf(false) }
     var incPartPartial by remember { mutableStateOf(true) }
     var incCasewise by remember { mutableStateOf(false) }
-    var incResidualPlots by remember { mutableStateOf(false) }
+    var incScatterPlot by remember { mutableStateOf(false) }
+    var incHistPlot by remember { mutableStateOf(false) }
+    var incNormalPpPlot by remember { mutableStateOf(false) }
     var entryAlpha by remember { mutableStateOf(0.05) }
     var removalAlpha by remember { mutableStateOf(0.10) }
     var ciLevel by remember(options.defaultAlpha) { mutableStateOf(1.0 - options.defaultAlpha) }
@@ -305,24 +421,48 @@ fun LinearRegressionDialog(
 
     val nonEmptyBlocks = blocks.filter { it.isNotEmpty() }
 
+    fun currentConfig() = LinearRegressionUiConfig(
+        depVar = depVar!!,
+        blocks = nonEmptyBlocks,
+        method = method,
+        caseLabelsVar = caseLabelsVar,
+        includeEstimates = incEstimates,
+        includeModelFit = incModelFit,
+        includeCovarianceMatrix = incCovMat,
+        includeCollinearityDiagnostics = incCollinDiag,
+        vif = showVif,
+        dw = showDw,
+        r2Change = showR2Change,
+        ci = showCi,
+        entryAlpha = entryAlpha,
+        removalAlpha = removalAlpha,
+        confidenceLevel = ciLevel,
+        includeConstant = includeConstant,
+        includeDescriptives = incDescriptives,
+        includePartPartial = incPartPartial,
+        includeScatterZresidZpred = incScatterPlot,
+        includeHistPlot = incHistPlot,
+        includeNormalPpPlot = incNormalPpPlot,
+        includeCasewiseOutliers = incCasewise,
+        missingMode = missingMode,
+        saveConfig = saveConfig
+    )
+
     SpssDialogShell(
         title = "Linear Regression",
         subtitle = "Analyze > Regression > Linear...",
         onDismiss = onDismiss,
         okEnabled = depVar != null && nonEmptyBlocks.isNotEmpty(),
-        onOk = {
-            onRun(
-                depVar!!, nonEmptyBlocks, method, showVif, showDw, showR2Change, showCi,
-                entryAlpha, removalAlpha, ciLevel, includeConstant, incDescriptives,
-                incPartPartial, incResidualPlots, incCasewise, missingMode, saveConfig
-            )
-        },
+        onOk = { onRun(currentConfig()) },
         onPaste = {
             val methodTok = method.name
             val enterLines = nonEmptyBlocks.joinToString("\n  ") { "/METHOD=$methodTok ${it.joinToString(" ")}" }
             val statsToks = buildList {
-                add("COEFF"); add("OUTS"); add("R"); add("ANOVA")
-                if (showVif) add("COLLIN TOL")
+                if (incEstimates) add("COEFF")
+                add("OUTS")
+                if (incModelFit) { add("R"); add("ANOVA") }
+                if (incCovMat) add("BCOV")
+                if (showVif || incCollinDiag) add("COLLIN TOL")
                 if (showR2Change) add("CHANGE")
                 if (incDescriptives) add("DEFAULTS")
                 if (incPartPartial) add("ZPP")
@@ -331,27 +471,42 @@ fun LinearRegressionDialog(
             val residToks = buildList {
                 if (showDw) add("DURBIN")
                 if (incCasewise) add("OUTLIERS(3)")
+                val rPlots = buildList { if (incHistPlot) add("HISTOGRAM(ZRESID)"); if (incNormalPpPlot) add("NORMPROB(ZRESID)") }
+                if (rPlots.isNotEmpty()) addAll(rPlots)
             }
             val residLine = if (residToks.isNotEmpty()) "\n  /RESIDUALS=${residToks.joinToString(" ")}" else ""
-            val plotLine = if (incResidualPlots) "\n  /SCATTERPLOT=(*ZRESID ,*ZPRED)" else ""
+            val plotLine = if (incScatterPlot) "\n  /SCATTERPLOT=(*ZRESID ,*ZPRED)" else ""
+            val caseLblLine = if (caseLabelsVar != null) "\n  /CASEWISE PLOT(ZRESID) OUTLIERS(3) ID($caseLabelsVar)" else ""
             val saveToks = buildList {
                 if (saveConfig.saveUnstdPred) add("PRED")
                 if (saveConfig.saveStdPred) add("ZPRED")
+                if (saveConfig.saveAdjPred) add("ADJPRED")
+                if (saveConfig.saveSeMeanPred) add("MCIN")
                 if (saveConfig.saveUnstdResid) add("RESID")
                 if (saveConfig.saveStdResid) add("ZRESID")
+                if (saveConfig.saveStudentizedResid) add("SRESID")
+                if (saveConfig.saveDeletedResid) add("DRESID")
+                if (saveConfig.saveStudDeletedResid) add("SDRESID")
+                if (saveConfig.saveMahalanobis) add("MAHAL")
                 if (saveConfig.saveCooks) add("COOK")
                 if (saveConfig.saveLeverage) add("LEVER")
+                if (saveConfig.saveDfBeta) add("DFBETA")
+                if (saveConfig.saveSdfBeta) add("SDBETA")
+                if (saveConfig.saveDfFit) add("DFFIT")
+                if (saveConfig.saveSdfFit) add("SDFIT")
             }
             val saveLine = if (saveToks.isNotEmpty()) "\n  /SAVE ${saveToks.joinToString(" ")}" else ""
             onPasteSyntax(
-                "REGRESSION\n  /MISSING=$missingMode\n  /STATISTICS=$statsToks\n  /CRITERIA=PIN($entryAlpha) POUT($removalAlpha)\n  /${if (includeConstant) "ORIGIN" else "NOORIGIN"}\n  /DEPENDENT $depVar\n  $enterLines$residLine$plotLine$saveLine."
+                "REGRESSION\n  /MISSING=$missingMode\n  /STATISTICS=$statsToks\n  /CRITERIA=PIN($entryAlpha) POUT($removalAlpha)\n  /${if (includeConstant) "ORIGIN" else "NOORIGIN"}\n  /DEPENDENT $depVar\n  $enterLines$residLine$caseLblLine$plotLine$saveLine."
             )
         },
         onReset = {
             depVar = null; blocks = listOf(emptyList()); activeBlock = 0
-            method = RegressionMethod.ENTER
+            method = RegressionMethod.ENTER; caseLabelsVar = null
+            incEstimates = true; incModelFit = true; incCovMat = false; incCollinDiag = false
             showVif = true; showDw = true; showR2Change = true; showCi = true
-            incDescriptives = false; incPartPartial = true; incCasewise = false; incResidualPlots = false
+            incDescriptives = false; incPartPartial = true; incCasewise = false
+            incScatterPlot = false; incHistPlot = false; incNormalPpPlot = false
             entryAlpha = 0.05; removalAlpha = 0.10
             ciLevel = 1.0 - options.defaultAlpha
             includeConstant = true
@@ -386,10 +541,16 @@ fun LinearRegressionDialog(
             onAdd = { name -> blocks = blocks.mapIndexed { idx, l -> if (idx == activeBlock) l + name else l } },
             onRemove = { name -> blocks = blocks.mapIndexed { idx, l -> if (idx == activeBlock) l - name else l } }
         )
+        Spacer(Modifier.height(6.dp))
+        SingleVariableSelector(
+            label = "Case Labels (optional):",
+            variables = dataset.variables.filter { it.name != depVar },
+            selectedName = caseLabelsVar
+        ) { caseLabelsVar = it }
         Spacer(Modifier.height(8.dp))
         Text("Method:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            RegressionMethod.entries.take(2).forEach { m ->
+            RegressionMethod.entries.take(3).forEach { m ->
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable { method = m }) {
                     RadioButton(selected = method == m, onClick = { method = m })
                     Text(m.label, style = MaterialTheme.typography.bodySmall)
@@ -397,7 +558,7 @@ fun LinearRegressionDialog(
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            RegressionMethod.entries.drop(2).forEach { m ->
+            RegressionMethod.entries.drop(3).forEach { m ->
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable { method = m }) {
                     RadioButton(selected = method == m, onClick = { method = m })
                     Text(m.label, style = MaterialTheme.typography.bodySmall)
@@ -414,7 +575,7 @@ fun LinearRegressionDialog(
             )
             SpssSubDialogButton(
                 label = "Plots...",
-                badge = if (incResidualPlots) "On" else null,
+                badge = if (incScatterPlot || incHistPlot || incNormalPpPlot) "On" else null,
                 onClick = { activeSub = LinRegSub.PLOTS },
                 modifier = Modifier.weight(1f),
                 testTag = "linreg_plots_btn"
@@ -441,6 +602,10 @@ fun LinearRegressionDialog(
 
     when (activeSub) {
         LinRegSub.STATISTICS -> {
+            var dEst by remember(incEstimates) { mutableStateOf(incEstimates) }
+            var dFit by remember(incModelFit) { mutableStateOf(incModelFit) }
+            var dCov by remember(incCovMat) { mutableStateOf(incCovMat) }
+            var dColDiag by remember(incCollinDiag) { mutableStateOf(incCollinDiag) }
             var dR2c by remember(showR2Change) { mutableStateOf(showR2Change) }
             var dVif by remember(showVif) { mutableStateOf(showVif) }
             var dDw by remember(showDw) { mutableStateOf(showDw) }
@@ -453,41 +618,51 @@ fun LinearRegressionDialog(
                 title = "Linear Regression: Statistics",
                 onDismiss = { activeSub = LinRegSub.NONE },
                 onContinue = {
+                    incEstimates = dEst; incModelFit = dFit; incCovMat = dCov; incCollinDiag = dColDiag
                     showR2Change = dR2c; showVif = dVif; showDw = dDw; showCi = dCi
                     ciLevel = (1.0 - dAlpha).coerceIn(0.50, 0.999)
                     incDescriptives = dDesc; incPartPartial = dPart; incCasewise = dOutliers
                     activeSub = LinRegSub.NONE
                 }
             ) {
-                Text("Regression Coefficients & Model Fit", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Regression Coefficients", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                DialogCheckboxRow("Estimates", dEst) { dEst = it }
                 DialogCheckboxRow("Confidence intervals for B", dCi) { dCi = it }
                 if (dCi) {
                     SpssAlphaCiSelector(alpha = dAlpha, onAlphaChange = { dAlpha = it }, showAsConfidence = true)
                 }
-                DialogCheckboxRow("R squared change (hierarchical blocks)", dR2c) { dR2c = it }
-                DialogCheckboxRow("Descriptives (Mean, SD, correlation matrix)", dDesc) { dDesc = it }
-                DialogCheckboxRow("Part and partial correlations (Semi-partial sr²)", dPart) { dPart = it }
-                DialogCheckboxRow("Collinearity diagnostics (Tolerance & VIF)", dVif) { dVif = it }
+                DialogCheckboxRow("Covariance matrix (Correlations & Covariances)", dCov) { dCov = it }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                DialogCheckboxRow("Model fit", dFit) { dFit = it }
+                DialogCheckboxRow("R squared change", dR2c) { dR2c = it }
+                DialogCheckboxRow("Descriptives", dDesc) { dDesc = it }
+                DialogCheckboxRow("Part and partial correlations", dPart) { dPart = it }
+                DialogCheckboxRow("Tolerance & VIF", dVif) { dVif = it }
+                DialogCheckboxRow("Collinearity diagnostics", dColDiag) { dColDiag = it }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Residuals", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                DialogCheckboxRow("Durbin-Watson autocorrelation statistic", dDw) { dDw = it }
+                DialogCheckboxRow("Durbin-Watson", dDw) { dDw = it }
                 DialogCheckboxRow("Casewise diagnostics (Outliers outside 3 SD)", dOutliers) { dOutliers = it }
             }
         }
         LinRegSub.PLOTS -> {
-            var dPlots by remember(incResidualPlots) { mutableStateOf(incResidualPlots) }
+            var dScatter by remember(incScatterPlot) { mutableStateOf(incScatterPlot) }
+            var dHist by remember(incHistPlot) { mutableStateOf(incHistPlot) }
+            var dPp by remember(incNormalPpPlot) { mutableStateOf(incNormalPpPlot) }
             SpssSubDialog(
                 title = "Linear Regression: Plots",
                 onDismiss = { activeSub = LinRegSub.NONE },
                 onContinue = {
-                    incResidualPlots = dPlots
+                    incScatterPlot = dScatter; incHistPlot = dHist; incNormalPpPlot = dPp
                     activeSub = LinRegSub.NONE
                 }
             ) {
+                Text("Scatterplot", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                DialogCheckboxRow("Y: *ZRESID vs X: *ZPRED", dScatter) { dScatter = it }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Standardized Residual Plots", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                DialogCheckboxRow("ZRESID vs *ZPRED scatterplot & Residual Histogram with Normal curve", dPlots) {
-                    dPlots = it
-                }
+                DialogCheckboxRow("Histogram", dHist) { dHist = it }
+                DialogCheckboxRow("Normal probability plot (P-P Plot)", dPp) { dPp = it }
             }
         }
         LinRegSub.OPTIONS -> {
@@ -535,14 +710,26 @@ fun LinearRegressionDialog(
                 Text("Predicted Values", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 DialogCheckboxRow("Unstandardized (PRE_1)", draft.saveUnstdPred) { draft = draft.copy(saveUnstdPred = it) }
                 DialogCheckboxRow("Standardized (ZPR_1)", draft.saveStdPred) { draft = draft.copy(saveStdPred = it) }
+                DialogCheckboxRow("Adjusted (ADJ_1)", draft.saveAdjPred) { draft = draft.copy(saveAdjPred = it) }
+                DialogCheckboxRow("S.E. of mean predictions (SEP_1)", draft.saveSeMeanPred) { draft = draft.copy(saveSeMeanPred = it) }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Residuals", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 DialogCheckboxRow("Unstandardized (RES_1)", draft.saveUnstdResid) { draft = draft.copy(saveUnstdResid = it) }
                 DialogCheckboxRow("Standardized (ZRE_1)", draft.saveStdResid) { draft = draft.copy(saveStdResid = it) }
+                DialogCheckboxRow("Studentized (SRE_1)", draft.saveStudentizedResid) { draft = draft.copy(saveStudentizedResid = it) }
+                DialogCheckboxRow("Deleted (DRE_1)", draft.saveDeletedResid) { draft = draft.copy(saveDeletedResid = it) }
+                DialogCheckboxRow("Studentized deleted (SDR_1)", draft.saveStudDeletedResid) { draft = draft.copy(saveStudDeletedResid = it) }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                Text("Distances & Influence", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                DialogCheckboxRow("Cook's Distance (COO_1)", draft.saveCooks) { draft = draft.copy(saveCooks = it) }
+                Text("Distances", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                DialogCheckboxRow("Mahalanobis (MAH_1)", draft.saveMahalanobis) { draft = draft.copy(saveMahalanobis = it) }
+                DialogCheckboxRow("Cook's (COO_1)", draft.saveCooks) { draft = draft.copy(saveCooks = it) }
                 DialogCheckboxRow("Leverage values (LEV_1)", draft.saveLeverage) { draft = draft.copy(saveLeverage = it) }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Influence Statistics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                DialogCheckboxRow("DfBeta(s)", draft.saveDfBeta) { draft = draft.copy(saveDfBeta = it) }
+                DialogCheckboxRow("Standardized DfBeta(s)", draft.saveSdfBeta) { draft = draft.copy(saveSdfBeta = it) }
+                DialogCheckboxRow("DfFit", draft.saveDfFit) { draft = draft.copy(saveDfFit = it) }
+                DialogCheckboxRow("Standardized DfFit", draft.saveSdfFit) { draft = draft.copy(saveSdfFit = it) }
             }
         }
         LinRegSub.NONE -> {}

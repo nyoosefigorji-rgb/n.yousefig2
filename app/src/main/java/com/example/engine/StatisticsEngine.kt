@@ -61,12 +61,17 @@ data class FrequenciesStatsConfig(
     val seMean: Boolean = false,
     val skewness: Boolean = false,
     val kurtosis: Boolean = false,
+    val cutPointsEqualGroups: Int? = null,
+    val valuesAreGroupMidpoints: Boolean = false,
+    val createApaStyleTables: Boolean = false,
     val customPercentiles: List<Double> = emptyList(),
     val sortOrder: FreqSortOrder = FreqSortOrder.ASC_VALUE
 ) {
     val anySelected: Boolean
         get() = mean || median || mode || sum || stdDev || variance || range || minimum || maximum ||
-            quartiles || seMean || skewness || kurtosis || customPercentiles.isNotEmpty()
+            quartiles || seMean || skewness || kurtosis ||
+            (cutPointsEqualGroups != null && cutPointsEqualGroups >= 2) ||
+            customPercentiles.isNotEmpty()
 }
 
 enum class DescriptivesSortOrder(val label: String) {
@@ -108,6 +113,10 @@ data class CrosstabsCellsConfig(
     val includeChiSquare: Boolean = true,
     val includePhiCramer: Boolean = false,
     val includeContingency: Boolean = false,
+    val includeLambda: Boolean = false,
+    val includeUncertaintyCoeff: Boolean = false,
+    val includeMcNemar: Boolean = false,
+    val includeCochranMantelHaenszel: Boolean = false,
     val includeKappa: Boolean = false,
     val includeRisk: Boolean = false,
     val includeGamma: Boolean = false,
@@ -121,6 +130,10 @@ data class CrosstabsCellsConfig(
     val residualsStd: Boolean = false,
     val residualsAdjStd: Boolean = false,
     val compareColProps: Boolean = false,
+    val displayClusteredBarCharts: Boolean = false,
+    val suppressTables: Boolean = false,
+    val createApaStyleTable: Boolean = false,
+    val hideSmallCountsLessThan: Int? = null,
     val alpha: Double = 0.05
 )
 
@@ -191,7 +204,7 @@ object StatisticsEngine {
         options: AppOptions,
         syntaxUsed: String
     ): OutputSection {
-        val look = PredefinedTableLooks.byId(options.defaultTableLookId)
+        val look = if (statsConfig.createApaStyleTables) PredefinedTableLooks.Academic else PredefinedTableLooks.byId(options.defaultTableLookId)
         val nodes = mutableListOf<OutputNode>()
         nodes.add(OutputNode.TitleNode(text = "Frequencies"))
         if (options.viewerShowLog) {
@@ -474,7 +487,8 @@ object StatisticsEngine {
         dataset: Dataset? = null
     ): List<Pair<String, String>> {
         val hasWeight = dataset?.weightVariable != null
-        val needSort = cfg.median || cfg.quartiles || cfg.customPercentiles.isNotEmpty()
+        val needSort = cfg.median || cfg.quartiles || cfg.customPercentiles.isNotEmpty() ||
+            (cfg.cutPointsEqualGroups != null && cfg.cutPointsEqualGroups >= 2)
         val needMoments = cfg.skewness || cfg.kurtosis
         val varName = v.name
         var validW = 0.0
@@ -562,7 +576,41 @@ object StatisticsEngine {
         } else 0.0
         val kurtSe = if (numW >= 4.0) 2.0 * skewSe * sqrt((numW * numW - 1.0) / ((numW - 3.0) * (numW + 5.0))) else 0.0
 
+        // Grouped midpoint interpolation helper when valuesAreGroupMidpoints = true
+        val groupedMidpoints: List<Pair<Double, Double>>? = if (cfg.valuesAreGroupMidpoints && needSort && numCount > 0) {
+            val map = LinkedHashMap<Double, Double>()
+            for (i in 0 until numCount) {
+                val w = if (hasWeight) wtBuf[i] else 1.0
+                map[numBuf[i]] = (map[numBuf[i]] ?: 0.0) + w
+            }
+            map.entries.sortedBy { it.key }.map { it.key to it.value }
+        } else null
+
+        fun groupedMidpointPercentile(p: Double): Double {
+            val pts = groupedMidpoints ?: return 0.0
+            if (pts.isEmpty()) return 0.0
+            if (pts.size == 1) return pts[0].first
+            val total = pts.sumOf { it.second }.coerceAtLeast(1e-12)
+            val target = p.coerceIn(0.0, 1.0) * total
+            var cum = 0.0
+            for (idx in pts.indices) {
+                val mid = pts[idx].first
+                val freq = pts[idx].second
+                val lower = if (idx == 0) mid - 0.5 * (pts[1].first - mid) else 0.5 * (pts[idx - 1].first + mid)
+                val upper = if (idx == pts.lastIndex) mid + 0.5 * (mid - pts[idx - 1].first) else 0.5 * (mid + pts[idx + 1].first)
+                if (cum + freq >= target || idx == pts.lastIndex) {
+                    val frac = if (freq > 1e-12) ((target - cum) / freq).coerceIn(0.0, 1.0) else 0.5
+                    return lower + frac * (upper - lower)
+                }
+                cum += freq
+            }
+            return pts.last().first
+        }
+
         fun pctVal(p: Double): Double {
+            if (cfg.valuesAreGroupMidpoints && groupedMidpoints != null) {
+                return groupedMidpointPercentile(p)
+            }
             return if (!weightedSorted) {
                 percentileArray(numBuf, numCount, p)
             } else {
@@ -570,7 +618,7 @@ object StatisticsEngine {
             }
         }
 
-        val list = ArrayList<Pair<String, String>>(18)
+        val list = ArrayList<Pair<String, String>>(24)
         list.add("N Valid" to formatCount(validW))
         list.add("N Missing" to formatCount(missingW))
         if (cfg.mean) list.add("Mean" to if (numW > 0.0) format4(meanAcc) else ".")
@@ -594,16 +642,19 @@ object StatisticsEngine {
         if (cfg.minimum) list.add("Minimum" to if (numCount > 0) format2(minVal) else ".")
         if (cfg.maximum) list.add("Maximum" to if (numCount > 0) format2(maxVal) else ".")
         if (cfg.sum) list.add("Sum" to if (numW > 0.0) format2(sumW) else ".")
-        if (cfg.quartiles) {
-            list.add("Percentiles 25" to if (numCount > 0) format4(pctVal(0.25)) else ".")
-            list.add("Percentiles 50" to if (numCount > 0) format4(pctVal(0.50)) else ".")
-            list.add("Percentiles 75" to if (numCount > 0) format4(pctVal(0.75)) else ".")
-        }
-        cfg.customPercentiles.distinct().sorted().forEach { p ->
-            if (p in 0.1..99.9) {
-                val pLbl = if (abs(p - p.toInt()) < 1e-6) "Percentiles ${p.toInt()}" else "Percentiles ${format1(p)}"
-                list.add(pLbl to if (numCount > 0) format4(pctVal(p / 100.0)) else ".")
+        val combinedPcts = buildList {
+            if (cfg.quartiles) { add(25.0); add(50.0); add(75.0) }
+            val nGroups = cfg.cutPointsEqualGroups
+            if (nGroups != null && nGroups >= 2) {
+                val g = nGroups.coerceAtMost(25)
+                for (k in 1 until g) add((k * 100.0) / g)
             }
+            addAll(cfg.customPercentiles.filter { it in 0.1..99.9 })
+        }.distinctBy { (it * 100.0).roundToInt() }.sorted()
+
+        combinedPcts.forEach { p ->
+            val pLbl = if (abs(p - p.toInt()) < 1e-6) "Percentiles ${p.toInt()}" else "Percentiles ${format1(p)}"
+            list.add(pLbl to if (numCount > 0) format4(pctVal(p / 100.0)) else ".")
         }
         return list
     }
@@ -786,7 +837,7 @@ object StatisticsEngine {
         options: AppOptions,
         syntaxUsed: String
     ): OutputSection {
-        val look = PredefinedTableLooks.byId(options.defaultTableLookId)
+        val look = if (cells.createApaStyleTable) PredefinedTableLooks.Academic else PredefinedTableLooks.byId(options.defaultTableLookId)
         val rowVar = dataset.getVariable(rowVarName) ?: return OutputSection(title = "Crosstabs", nodes = emptyList())
         val colVar = dataset.getVariable(colVarName) ?: return OutputSection(title = "Crosstabs", nodes = emptyList())
         val layerVar = layerVarName?.let { dataset.getVariable(it) }
@@ -960,7 +1011,8 @@ object StatisticsEngine {
                         if (obs > 0.0) likelihoodRatio += 2.0 * obs * ln(obs / exp)
                         if (exp < 5.0) cellsBelow5++
                     }
-                    val obsStr = formatCount(obs)
+                    val hideThresh = cells.hideSmallCountsLessThan?.takeIf { it > 1 }
+                    val obsStr = if (hideThresh != null && obs > 0.0 && obs < hideThresh) "<$hideThresh" else formatCount(obs)
                     val countDisplay = if (cells.compareColProps) {
                         val ltrs = colPropLetters[rk to ck].orEmpty()
                         if (ltrs.isNotEmpty()) "$obsStr ($ltrs)" else obsStr
@@ -1020,20 +1072,25 @@ object StatisticsEngine {
             add("Statistics")
         }
 
-        nodes.add(
-            OutputNode.PivotTableNode(
-                label = "$pairName Crosstabulation",
-                title = "$pairName Crosstabulation",
-                footnote = if (cells.compareColProps) "Each subscript letter denotes a subset of $colDimName categories whose column proportions do not differ significantly at the $aStr level." else "",
-                allDimensions = allDims,
-                rowDimensions = defaultRows,
-                colDimensions = listOf(colDimName),
-                layerDimensions = emptyList(),
-                metricColumns = listOf("Value"),
-                records = records,
-                tableLookStyle = look
+        if (!cells.suppressTables) {
+            nodes.add(
+                OutputNode.PivotTableNode(
+                    label = "$pairName Crosstabulation",
+                    title = "$pairName Crosstabulation",
+                    footnote = buildList {
+                        if (cells.compareColProps) add("Each subscript letter denotes a subset of $colDimName categories whose column proportions do not differ significantly at the $aStr level.")
+                        cells.hideSmallCountsLessThan?.takeIf { it > 1 }?.let { add("Cell counts less than $it are suppressed as <$it.") }
+                    }.joinToString(" "),
+                    allDimensions = allDims,
+                    rowDimensions = defaultRows,
+                    colDimensions = listOf(colDimName),
+                    layerDimensions = emptyList(),
+                    metricColumns = listOf("Value"),
+                    records = records,
+                    tableLookStyle = look
+                )
             )
-        )
+        }
 
         val firstLayer = layerKeys.first()
         val nLayer1 = layerTotals[firstLayer] ?: 0.0
@@ -1145,6 +1202,25 @@ object StatisticsEngine {
                     )
                 )
             }
+            if (cells.includeMcNemar && rowKeys.size == 2 && colKeys.size == 2) {
+                val b = joint1[rowKeys[0] to colKeys[1]] ?: 0.0
+                val c = joint1[rowKeys[1] to colKeys[0]] ?: 0.0
+                val bc = b + c
+                val mcChi2 = if (bc > 0.0) (max(0.0, abs(b - c) - 1.0)).pow(2) / bc else 0.0
+                val mcP = ProbabilityDistributions.pValueChiSquare(mcChi2, 1.0)
+                chiRecs.add(
+                    PivotRecord(
+                        mapOf("Test" to "McNemar Test"),
+                        mapOf(
+                            "Value" to format3(mcChi2),
+                            "df" to "1",
+                            "Asymp. Sig. (2-sided)" to ProbabilityDistributions.formatSig(mcP),
+                            "Exact Sig. (2-sided)" to "",
+                            "Decision ($aStr)" to if (mcP < alphaClean) "Reject H0" else "Retain H0"
+                        )
+                    )
+                )
+            }
             chiRecs.add(
                 PivotRecord(
                     dimensions = mapOf("Test" to "N of Valid Cases"),
@@ -1165,6 +1241,27 @@ object StatisticsEngine {
                     colDimensions = emptyList(),
                     metricColumns = listOf("Value", "df", "Asymp. Sig. (2-sided)", "Exact Sig. (2-sided)", "Decision ($aStr)"),
                     records = chiRecs,
+                    tableLookStyle = look
+                )
+            )
+        } else if (cells.includeMcNemar && rowKeys.size == 2 && colKeys.size == 2 && nLayer1 > 0.0) {
+            val b = joint1[rowKeys[0] to colKeys[1]] ?: 0.0
+            val c = joint1[rowKeys[1] to colKeys[0]] ?: 0.0
+            val bc = b + c
+            val mcChi2 = if (bc > 0.0) (max(0.0, abs(b - c) - 1.0)).pow(2) / bc else 0.0
+            val mcP = ProbabilityDistributions.pValueChiSquare(mcChi2, 1.0)
+            nodes.add(
+                OutputNode.PivotTableNode(
+                    label = "Chi-Square Tests (McNemar)",
+                    title = "Chi-Square Tests",
+                    allDimensions = listOf("Test"),
+                    rowDimensions = listOf("Test"),
+                    colDimensions = emptyList(),
+                    metricColumns = listOf("Value", "df", "Asymp. Sig. (2-sided)", "Decision ($aStr)"),
+                    records = listOf(
+                        PivotRecord(mapOf("Test" to "McNemar Test"), mapOf("Value" to format3(mcChi2), "df" to "1", "Asymp. Sig. (2-sided)" to ProbabilityDistributions.formatSig(mcP), "Decision ($aStr)" to if (mcP < alphaClean) "Reject H0" else "Retain H0")),
+                        PivotRecord(mapOf("Test" to "N of Valid Cases"), mapOf("Value" to formatCount(validW), "df" to "", "Asymp. Sig. (2-sided)" to "", "Decision ($aStr)" to ""), isTotalRow = true)
+                    ),
                     tableLookStyle = look
                 )
             )
@@ -1320,9 +1417,48 @@ object StatisticsEngine {
             }
         }
 
-        // Directional Measures (Somers' d & Eta)
-        if ((cells.includeSomersD || cells.includeEta) && rowKeys.size > 1 && colKeys.size > 1 && nLayer1 > 0.0) {
+        // Directional Measures (Lambda, Uncertainty Coefficient, Somers' d & Eta)
+        if ((cells.includeLambda || cells.includeUncertaintyCoeff || cells.includeSomersD || cells.includeEta) &&
+            rowKeys.size > 1 && colKeys.size > 1 && nLayer1 > 0.0
+        ) {
             val dirRecs = mutableListOf<PivotRecord>()
+            if (cells.includeLambda) {
+                val maxR = rowKeys.maxOf { rTot1[it] ?: 0.0 }
+                val maxC = colKeys.maxOf { cTot1[it] ?: 0.0 }
+                val sumColMaxR = colKeys.sumOf { ck -> rowKeys.maxOf { rk -> joint1[rk to ck] ?: 0.0 } }
+                val sumRowMaxC = rowKeys.sumOf { rk -> colKeys.maxOf { ck -> joint1[rk to ck] ?: 0.0 } }
+                val lamRDen = (nLayer1 - maxR).coerceAtLeast(0.0)
+                val lamCDen = (nLayer1 - maxC).coerceAtLeast(0.0)
+                val lamSymDen = (2.0 * nLayer1 - maxR - maxC).coerceAtLeast(0.0)
+                val lamR = if (lamRDen > 1e-12) ((sumColMaxR - maxR) / lamRDen).coerceIn(0.0, 1.0) else 0.0
+                val lamC = if (lamCDen > 1e-12) ((sumRowMaxC - maxC) / lamCDen).coerceIn(0.0, 1.0) else 0.0
+                val lamSym = if (lamSymDen > 1e-12) ((sumColMaxR + sumRowMaxC - maxR - maxC) / lamSymDen).coerceIn(0.0, 1.0) else 0.0
+                dirRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal — Lambda", "Measure" to "Symmetric"), mapOf("Value" to format3(lamSym), "Approx. Std. Error" to "", "Approx. T" to "", "Approx. Sig." to "")))
+                dirRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal — Lambda", "Measure" to "$rowDimName Dependent"), mapOf("Value" to format3(lamR), "Approx. Std. Error" to "", "Approx. T" to "", "Approx. Sig." to "")))
+                dirRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal — Lambda", "Measure" to "$colDimName Dependent"), mapOf("Value" to format3(lamC), "Approx. Std. Error" to "", "Approx. T" to "", "Approx. Sig." to "")))
+            }
+            if (cells.includeUncertaintyCoeff) {
+                var ux = 0.0; var uy = 0.0; var uxy = 0.0
+                for (rk in rowKeys) {
+                    val p = (rTot1[rk] ?: 0.0) / nLayer1
+                    if (p > 1e-12) ux -= p * ln(p)
+                }
+                for (ck in colKeys) {
+                    val p = (cTot1[ck] ?: 0.0) / nLayer1
+                    if (p > 1e-12) uy -= p * ln(p)
+                }
+                for (rk in rowKeys) for (ck in colKeys) {
+                    val p = (joint1[rk to ck] ?: 0.0) / nLayer1
+                    if (p > 1e-12) uxy -= p * ln(p)
+                }
+                val mi = (ux + uy - uxy).coerceAtLeast(0.0)
+                val uSym = if (ux + uy > 1e-12) (2.0 * mi / (ux + uy)).coerceIn(0.0, 1.0) else 0.0
+                val uRDep = if (ux > 1e-12) (mi / ux).coerceIn(0.0, 1.0) else 0.0
+                val uCDep = if (uy > 1e-12) (mi / uy).coerceIn(0.0, 1.0) else 0.0
+                dirRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal — Uncertainty Coefficient", "Measure" to "Symmetric"), mapOf("Value" to format3(uSym), "Approx. Std. Error" to "", "Approx. T" to "", "Approx. Sig." to "")))
+                dirRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal — Uncertainty Coefficient", "Measure" to "$rowDimName Dependent"), mapOf("Value" to format3(uRDep), "Approx. Std. Error" to "", "Approx. T" to "", "Approx. Sig." to "")))
+                dirRecs.add(PivotRecord(mapOf("Category" to "Nominal by Nominal — Uncertainty Coefficient", "Measure" to "$colDimName Dependent"), mapOf("Value" to format3(uCDep), "Approx. Std. Error" to "", "Approx. T" to "", "Approx. Sig." to "")))
+            }
             if (cells.includeSomersD) {
                 val rCount = rowKeys.size
                 val cCount = colKeys.size
@@ -1466,6 +1602,110 @@ object StatisticsEngine {
                     )
                 )
             }
+        }
+
+        // Cochran's & Mantel-Haenszel Statistics (2x2 tables, optionally stratified by Layer)
+        if (cells.includeCochranMantelHaenszel && rowKeys.size == 2 && colKeys.size == 2) {
+            var mhNum = 0.0; var mhDen = 0.0
+            var cochranNum = 0.0; var cochranVar = 0.0
+            var mhChiNum = 0.0
+            var rSum = 0.0; var sSum = 0.0; var pSum = 0.0; var qSum = 0.0
+            for (lKey in layerKeys) {
+                val nt = layerTotals[lKey] ?: 0.0
+                if (nt <= 1.0) continue
+                val jc = layerJointCounts[lKey].orEmpty()
+                val a = jc[rowKeys[0] to colKeys[0]] ?: 0.0
+                val b = jc[rowKeys[0] to colKeys[1]] ?: 0.0
+                val c = jc[rowKeys[1] to colKeys[0]] ?: 0.0
+                val d = jc[rowKeys[1] to colKeys[1]] ?: 0.0
+                val n1 = a + b; val n2 = c + d; val m1 = a + c; val m2 = b + d
+                val expA = (n1 * m1) / nt
+                val varA = (n1 * n2 * m1 * m2) / (nt * nt * (nt - 1.0))
+                cochranNum += (a - expA)
+                cochranVar += varA
+                mhChiNum += (a - expA)
+                val adN = (a * d) / nt
+                val bcN = (b * c) / nt
+                mhNum += adN
+                mhDen += bcN
+                rSum += adN * ((a + d) / nt)
+                sSum += bcN * ((b + c) / nt)
+                pSum += adN * ((b + c) / nt)
+                qSum += bcN * ((a + d) / nt)
+            }
+            if (cochranVar > 1e-12) {
+                val cochranChi = (cochranNum * cochranNum) / cochranVar
+                val cochranP = ProbabilityDistributions.pValueChiSquare(cochranChi, 1.0)
+                val mhChi = ((max(0.0, abs(mhChiNum) - 0.5)).pow(2)) / cochranVar
+                val mhP = ProbabilityDistributions.pValueChiSquare(mhChi, 1.0)
+                nodes.add(
+                    OutputNode.PivotTableNode(
+                        label = "Tests of Conditional Independence",
+                        title = "Tests of Conditional Independence",
+                        allDimensions = listOf("Test"),
+                        rowDimensions = listOf("Test"),
+                        colDimensions = emptyList(),
+                        metricColumns = listOf("Chi-Squared", "df", "Asymp. Sig. (2-sided)"),
+                        records = listOf(
+                            PivotRecord(mapOf("Test" to "Cochran's"), mapOf("Chi-Squared" to format3(cochranChi), "df" to "1", "Asymp. Sig. (2-sided)" to ProbabilityDistributions.formatSig(cochranP))),
+                            PivotRecord(mapOf("Test" to "Mantel-Haenszel"), mapOf("Chi-Squared" to format3(mhChi), "df" to "1", "Asymp. Sig. (2-sided)" to ProbabilityDistributions.formatSig(mhP)))
+                        ),
+                        tableLookStyle = look
+                    )
+                )
+            }
+            if (mhDen > 1e-12 && mhNum > 1e-12) {
+                val commonOr = mhNum / mhDen
+                val lnOr = ln(commonOr)
+                // Robins-Breslow-Greenland variance of ln(OR_MH)
+                val varLnOr = (rSum / (2.0 * mhNum * mhNum)) + ((pSum + qSum) / (2.0 * mhNum * mhDen)) + (sSum / (2.0 * mhDen * mhDen))
+                val seLn = sqrt(varLnOr.coerceAtLeast(1e-12))
+                val zVal = lnOr / seLn
+                val pVal = 2.0 * (1.0 - ProbabilityDistributions.normalCdf(abs(zVal)))
+                val zCrit = ProbabilityDistributions.normalInv(1.0 - alphaClean / 2.0)
+                nodes.add(
+                    OutputNode.PivotTableNode(
+                        label = "Mantel-Haenszel Common Odds Ratio Estimate",
+                        title = "Mantel-Haenszel Common Odds Ratio Estimate",
+                        allDimensions = listOf("Statistic"),
+                        rowDimensions = listOf("Statistic"),
+                        colDimensions = emptyList(),
+                        metricColumns = listOf("Estimate", "ln(Estimate)", "Std. Error of ln(Estimate)", "Asymp. Sig. (2-sided)", "$ciLabel CI Lower", "$ciLabel CI Upper"),
+                        records = listOf(
+                            PivotRecord(
+                                mapOf("Statistic" to "Common Odds Ratio"),
+                                mapOf(
+                                    "Estimate" to format3(commonOr),
+                                    "ln(Estimate)" to format3(lnOr),
+                                    "Std. Error of ln(Estimate)" to format3(seLn),
+                                    "Asymp. Sig. (2-sided)" to ProbabilityDistributions.formatSig(pVal),
+                                    "$ciLabel CI Lower" to format3(exp(lnOr - zCrit * seLn)),
+                                    "$ciLabel CI Upper" to format3(exp(lnOr + zCrit * seLn))
+                                )
+                            )
+                        ),
+                        tableLookStyle = look
+                    )
+                )
+            }
+        }
+
+        if (cells.displayClusteredBarCharts) {
+            val spec = buildChart(
+                dataset = dataset,
+                chartType = ChartType.CLUSTERED_BAR,
+                xVarName = rowVar.name,
+                yVarName = null,
+                clusterVarName = colVar.name,
+                statistic = ChartStatistic.COUNT,
+                errorBarType = ErrorBarType.NONE,
+                title = "Clustered Bar Chart of ${rowVar.displayHeader(options.outputVarDisplay)} by ${colVar.displayHeader(options.outputVarDisplay)}",
+                subtitle = "",
+                footnote = "",
+                showNormalCurve = false,
+                options = options
+            )
+            nodes.add(OutputNode.ChartNode(label = "Clustered Bar Chart", chartSpec = spec))
         }
 
         MemoryResourceGuard.releaseAfterProcedure()

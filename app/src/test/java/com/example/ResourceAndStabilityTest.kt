@@ -8,7 +8,6 @@ import com.example.data.DatasetRepository
 import com.example.data.SampleDatasets
 import com.example.engine.AggregateFunc
 import com.example.engine.ClusterAndGlmEngine
-import com.example.engine.CompatibilityStatus
 import com.example.engine.CurveModelType
 import com.example.engine.DistanceMeasure
 import com.example.engine.DistanceTarget
@@ -25,9 +24,6 @@ import com.example.engine.PivotTableBuilder
 import com.example.engine.RankFunctionType
 import com.example.engine.RankTieMode
 import com.example.engine.RegressionMethod
-import com.example.engine.ReportFileExtractor
-import com.example.engine.ReportFileKind
-import com.example.engine.ResearchWorkflowEngine
 import com.example.engine.RestructureMode
 import com.example.engine.StatisticsEngine
 import com.example.engine.TwoStepCriterion
@@ -62,8 +58,6 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -440,62 +434,6 @@ class ResourceAndStabilityTest {
     }
 
     @Test
-    fun `research workflow extractor and engine audit docx report and produce 10 part synthesis in memory`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val repo = DatasetRepository(context)
-        val beforeSummaries = repo.listSavedDatasetSummaries().size
-        val ds = SampleDatasets.createDemoSav()
-
-        // Create a valid DOCX stream in memory mentioning demo variables and a conflicting N
-        val docxStream = ByteArrayOutputStream()
-        ZipOutputStream(docxStream).use { zos ->
-            zos.putNextEntry(ZipEntry("word/document.xml"))
-            zos.write(
-                """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-                  <w:body>
-                    <w:p><w:r><w:t>Independent Samples T Test on income and age (N = 240)</w:t></w:r></w:p>
-                    <w:p><w:r><w:t>t = 2.450, p = 0.015, Mean = 58.20</w:t></w:r></w:p>
-                  </w:body>
-                </w:document>
-                """.trimIndent().toByteArray(Charsets.UTF_8)
-            )
-            zos.closeEntry()
-        }
-
-        val extract = ReportFileExtractor.extractFromStream(
-            inputStream = ByteArrayInputStream(docxStream.toByteArray()),
-            fileName = "clinical_report.docx",
-            sourceId = "EXT-1"
-        )
-        assertTrue(extract.readable)
-        assertTrue(extract.extractedText.contains("t = 2.450"))
-
-        val outlineSec = StatisticsEngine.runFrequencies(
-            dataset = ds,
-            variableNames = listOf("marital"),
-            displayFrequencyTables = false,
-            statsConfig = FrequenciesStatsConfig(mean = true),
-            chartConfig = FrequenciesChartConfig(),
-            options = AppOptions(viewerShowLog = false),
-            syntaxUsed = "FREQUENCIES marital."
-        )
-
-        val result = ResearchWorkflowEngine.synthesizeReport(
-            dataset = ds,
-            selectedSections = listOf(outlineSec),
-            externalExtracts = listOf(extract),
-            isPersian = false
-        )
-        assertEquals(CompatibilityStatus.MATCHED, result.compatibilities.first().status)
-        assertEquals("Research Synthesis Report", result.reportSection.title)
-        assertTrue(result.reportSection.nodes.size >= 10)
-        // Confirm zero permanent DB writes occurred
-        assertEquals(beforeSummaries, repo.listSavedDatasetSummaries().size)
-    }
-
-    @Test
     fun `extended data transform procedures compute accurate aggregate recode rank count validate and restructure`() {
         val vars = listOf(
             VariableDef("id", VariableType.NUMERIC, 4, 0, measure = MeasurementLevel.NOMINAL),
@@ -591,89 +529,9 @@ class ResourceAndStabilityTest {
         assertTrue(acf.nodes.any { it is OutputNode.ChartNode })
 
         val roc = ExtendedProceduresEngine.runRocCurve(ds, listOf("score"), "status", "1", true, 0.95, true, true, opts, "ROC")
+        assertTrue(roc.nodes.any { it is OutputNode.PivotTableNode })
         val aucTable = roc.nodes.filterIsInstance<OutputNode.PivotTableNode>().first { it.label == "Area Under the Curve" }
         assertTrue(aucTable.records.first().metrics["Area"]!!.toDouble() > 0.9)
-    }
-
-    @Test
-    fun `research workflow wizard accepts txt word excel csv html rtf and rejects pdf`() {
-        assertFalse(ReportFileExtractor.SUPPORTED_MIME_TYPES.contains("application/pdf"))
-        assertTrue(ReportFileExtractor.SUPPORTED_MIME_TYPES.contains("text/html"))
-        assertTrue(ReportFileExtractor.SUPPORTED_MIME_TYPES.contains("application/rtf"))
-        assertTrue(ReportFileExtractor.isSupportedSelection("notes.txt"))
-        assertTrue(ReportFileExtractor.isSupportedSelection("table.csv"))
-        assertTrue(ReportFileExtractor.isSupportedSelection("report.doc"))
-        assertTrue(ReportFileExtractor.isSupportedSelection("report.docx"))
-        assertTrue(ReportFileExtractor.isSupportedSelection("sheet.xls"))
-        assertTrue(ReportFileExtractor.isSupportedSelection("sheet.xlsx"))
-        assertTrue(ReportFileExtractor.isSupportedSelection("output.html"))
-        assertTrue(ReportFileExtractor.isSupportedSelection("output.htm"))
-        assertTrue(ReportFileExtractor.isSupportedSelection("output.rtf"))
-        assertFalse(ReportFileExtractor.isSupportedSelection("paper.pdf", "application/pdf"))
-        assertFalse(ReportFileExtractor.isSupportedSelection("photo.png", "image/png"))
-
-        val txtExtract = ReportFileExtractor.extractFromStream(
-            ByteArrayInputStream("Independent Samples T Test\nt = 3.12, p = 0.002, N = 120".toByteArray()),
-            "summary.txt",
-            "EXT-TXT"
-        )
-        assertEquals(ReportFileKind.TXT, txtExtract.fileKind)
-        assertTrue(txtExtract.readable)
-        assertTrue(txtExtract.extractedText.contains("t = 3.12"))
-
-        val csvExtract = ReportFileExtractor.extractFromStream(
-            ByteArrayInputStream("Variable,Mean,p\nage,34.5,0.012\n".toByteArray()),
-            "results.csv",
-            "EXT-CSV"
-        )
-        assertEquals(ReportFileKind.CSV, csvExtract.fileKind)
-        assertTrue(csvExtract.readable)
-        assertTrue(csvExtract.extractedText.contains("Variable=age"))
-        assertTrue(csvExtract.extractedText.contains("Mean=34.5"))
-        assertTrue(csvExtract.extractedText.contains("p=0.012"))
-
-        val htmlBytes = """
-            <html><head><style>body{color:#000}</style><script>var x=1;</script></head>
-            <body><h2>ANOVA Output</h2><table><tr><th>Factor</th><th>F</th><th>p</th></tr>
-            <tr><td>group</td><td>4.56</td><td>0.014</td></tr></table></body></html>
-        """.trimIndent().toByteArray(Charsets.UTF_8)
-        val htmlExtract = ReportFileExtractor.extractFromStream(
-            ByteArrayInputStream(htmlBytes),
-            "anova_export.html",
-            "EXT-HTML"
-        )
-        assertEquals(ReportFileKind.HTML, htmlExtract.fileKind)
-        assertTrue(htmlExtract.readable)
-        assertTrue(htmlExtract.extractedText.contains("ANOVA Output"))
-        assertTrue(htmlExtract.extractedText.contains("group | 4.56 | 0.014"))
-        assertFalse(htmlExtract.extractedText.contains("var x=1"))
-
-        val rtfContent = """{\rtf1\ansi\ansicpg1256{\fonttbl{\f0 Arial;}}Independent T-Test\par t = 2.89, p = 0.005, N = 90\par}"""
-        val rtfExtract = ReportFileExtractor.extractFromStream(
-            ByteArrayInputStream(rtfContent.toByteArray(Charsets.ISO_8859_1)),
-            "report.rtf",
-            "EXT-RTF"
-        )
-        assertEquals(ReportFileKind.RTF, rtfExtract.fileKind)
-        assertTrue(rtfExtract.readable)
-        assertTrue(rtfExtract.extractedText.contains("t = 2.89"))
-        assertFalse(rtfExtract.extractedText.contains("Arial"))
-
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val xlsxExtract = ctx.assets.open("samples/clinical_trial_500.xlsx").use { stream ->
-            ReportFileExtractor.extractFromStream(stream, "clinical_trial_500.xlsx", "EXT-XLSX")
-        }
-        assertEquals(ReportFileKind.XLSX, xlsxExtract.fileKind)
-        assertTrue(xlsxExtract.readable)
-        assertTrue(xlsxExtract.pages.isNotEmpty())
-
-        val pdfExtract = ReportFileExtractor.extractFromStream(
-            ByteArrayInputStream("%PDF-1.4 dummy".toByteArray()),
-            "blocked.pdf",
-            "EXT-PDF"
-        )
-        assertEquals(ReportFileKind.UNSUPPORTED, pdfExtract.fileKind)
-        assertFalse(pdfExtract.readable)
     }
 
     @Test
@@ -697,14 +555,12 @@ class ResourceAndStabilityTest {
         assertTrue(rtfRaw.contains("\\fcharset178 Vazirmatn"))
         assertTrue(rtfRaw.contains("\\u1711?")) // 'گ'
         assertTrue(rtfRaw.contains("\\rtlpar"))
-        val rtfRoundTrip = ReportFileExtractor.extractFromStream(
-            ByteArrayInputStream(rtfBytes.toByteArray()),
-            "persian_export.rtf",
-            "RTF-FA"
-        )
-        assertTrue(rtfRoundTrip.readable)
-        assertTrue(rtfRoundTrip.extractedText.contains(faTitle))
-        assertTrue(rtfRoundTrip.extractedText.contains("میانگین"))
+        val decodedRtfUnicode = Regex("\\\\u(-?\\d+)\\?").replace(rtfRaw) { mr ->
+            val code = mr.groupValues[1].toInt().let { if (it < 0) it + 65536 else it }
+            code.toChar().toString()
+        }
+        assertTrue(decodedRtfUnicode.contains(faTitle))
+        assertTrue(decodedRtfUnicode.contains("میانگین"))
 
         val htmlBytes = ByteArrayOutputStream()
         OutputExporter.exportSectionsToStream(context, listOf(sec), ExportFormat.HTML, htmlBytes, ExportOptions(false, false))

@@ -302,7 +302,7 @@ fun PairedTDialog(
     dataset: Dataset,
     options: AppOptions,
     onDismiss: () -> Unit,
-    onRun: (List<Pair<String, String>>, Double, Boolean, Boolean) -> Unit,
+    onRun: (List<Pair<String, String>>, Double, Boolean, Boolean, com.example.engine.PairedEffectSizeStandardizer) -> Unit,
     onPasteSyntax: (String) -> Unit
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
@@ -311,6 +311,7 @@ fun PairedTDialog(
     var pairs by remember { mutableStateOf(listOf<Pair<String, String>>()) }
     var ciLevel by remember(options.defaultAlpha) { mutableStateOf(1.0 - options.defaultAlpha) }
     var includeEffectSizes by remember { mutableStateOf(true) }
+    var esStandardizer by remember { mutableStateOf(com.example.engine.PairedEffectSizeStandardizer.SD_DIFFERENCE) }
     var excludeListwise by remember(options.defaultMissingPairwise) { mutableStateOf(!options.defaultMissingPairwise) }
     var showOptions by remember { mutableStateOf(false) }
 
@@ -319,19 +320,25 @@ fun PairedTDialog(
         subtitle = "Analyze > Compare Means > Paired-Samples T Test...",
         onDismiss = onDismiss,
         okEnabled = pairs.isNotEmpty(),
-        onOk = { onRun(pairs, ciLevel, includeEffectSizes, excludeListwise) },
+        onOk = { onRun(pairs, ciLevel, includeEffectSizes, excludeListwise, esStandardizer) },
         onPaste = {
             val v1 = pairs.joinToString(" ") { it.first }
             val v2 = pairs.joinToString(" ") { it.second }
             val missTok = if (excludeListwise) "LISTWISE" else "ANALYSIS"
+            val stdTok = when (esStandardizer) {
+                com.example.engine.PairedEffectSizeStandardizer.SD_DIFFERENCE -> "SD"
+                com.example.engine.PairedEffectSizeStandardizer.CORRECTED_SD_DIFFERENCE -> "CORRECTED_SD"
+                com.example.engine.PairedEffectSizeStandardizer.AVERAGE_OF_VARIANCES -> "VARIANCE"
+            }
             onPasteSyntax(
-                "T-TEST PAIRS=$v1 WITH $v2 (PAIRED)\n  /ES DISPLAY(${if (includeEffectSizes) "TRUE" else "FALSE"})\n  /CRITERIA=CI(${String.format(Locale.US, "%.3f", ciLevel)})\n  /MISSING=$missTok."
+                "T-TEST PAIRS=$v1 WITH $v2 (PAIRED)\n  /ES DISPLAY(${if (includeEffectSizes) "TRUE" else "FALSE"}) STANDARDIZER($stdTok)\n  /CRITERIA=CI(${String.format(Locale.US, "%.3f", ciLevel)})\n  /MISSING=$missTok."
             )
         },
         onReset = {
             var1 = null; var2 = null; pairs = emptyList()
             ciLevel = 1.0 - options.defaultAlpha
             includeEffectSizes = true
+            esStandardizer = com.example.engine.PairedEffectSizeStandardizer.SD_DIFFERENCE
             excludeListwise = !options.defaultMissingPairwise
         }
     ) {
@@ -381,8 +388,17 @@ fun PairedTDialog(
             }
         }
         Spacer(Modifier.height(6.dp))
-        DialogCheckboxRow("Estimate effect sizes (Cohen's d & Hedges' correction)", includeEffectSizes) {
+        DialogCheckboxRow("Estimate effect sizes", includeEffectSizes) {
             includeEffectSizes = it
+        }
+        if (includeEffectSizes) {
+            Text("Standardizer:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            com.example.engine.PairedEffectSizeStandardizer.entries.forEach { st ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { esStandardizer = st }) {
+                    RadioButton(selected = esStandardizer == st, onClick = { esStandardizer = st })
+                    Text(st.label, style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
         Spacer(Modifier.height(6.dp))
         SpssSubDialogButton(
@@ -588,8 +604,15 @@ fun OneWayAnovaDialog(
                     activeSub = OneWaySub.NONE
                 }
             ) {
-                Text("Equal Variances Assumed / Not Assumed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                PostHocMethod.entries.forEach { m ->
+                Text("Equal Variances Assumed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                PostHocMethod.entries.filter { it.equalVariancesAssumed }.forEach { m ->
+                    DialogCheckboxRow(m.label, m in dPh) { checked ->
+                        dPh = if (checked) dPh + m else dPh - m
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Equal Variances Not Assumed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                PostHocMethod.entries.filter { !it.equalVariancesAssumed }.forEach { m ->
                     DialogCheckboxRow(m.label, m in dPh) { checked ->
                         dPh = if (checked) dPh + m else dPh - m
                     }

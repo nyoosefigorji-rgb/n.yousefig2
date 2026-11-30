@@ -26,24 +26,87 @@ import kotlin.math.sqrt
 enum class ReliabilityModel(val label: String, val syntaxKeyword: String) {
     ALPHA("Alpha (Cronbach's Alpha)", "ALPHA"),
     SPLIT_HALF("Split-Half", "SPLIT"),
+    GUTTMAN("Guttman", "GUTTMAN"),
     PARALLEL("Parallel", "PARALLEL"),
     STRICT_PARALLEL("Strict Parallel", "STRICT")
 }
 
-enum class PostHocMethod(val label: String) {
-    TUKEY("Tukey HSD"),
-    LSD("LSD"),
-    BONFERRONI("Bonferroni"),
-    SCHEFFE("Scheffe"),
-    DUNCAN("Duncan"),
-    GAMES_HOWELL("Games-Howell"),
-    TAMHANE_T2("Tamhane's T2")
+enum class ReliabilityAnovaMode(val label: String) {
+    NONE("None"),
+    F_TEST("F test"),
+    FRIEDMAN("Friedman chi-square"),
+    COCHRAN_Q("Cochran chi-square")
+}
+
+enum class IccModel(val label: String, val syntaxKeyword: String) {
+    ONEWAY_RANDOM("One-Way Random", "ONEWAY"),
+    TWOWAY_RANDOM("Two-Way Random", "RANDOM"),
+    TWOWAY_MIXED("Two-Way Mixed", "MIXED")
+}
+
+enum class IccType(val label: String, val syntaxKeyword: String) {
+    CONSISTENCY("Consistency", "CONSISTENCY"),
+    ABSOLUTE_AGREEMENT("Absolute Agreement", "ABSOLUTE")
+}
+
+enum class PairedEffectSizeStandardizer(val label: String) {
+    SD_DIFFERENCE("Standard deviation of the difference"),
+    CORRECTED_SD_DIFFERENCE("Corrected standard deviation of the difference"),
+    AVERAGE_OF_VARIANCES("Average of variances")
+}
+
+enum class PostHocMethod(val label: String, val equalVariancesAssumed: Boolean = true) {
+    LSD("LSD", true),
+    BONFERRONI("Bonferroni", true),
+    SIDAK("Sidak", true),
+    SCHEFFE("Scheffe", true),
+    SNK("S-N-K", true),
+    TUKEY("Tukey", true),
+    DUNCAN("Duncan", true),
+    TAMHANE_T2("Tamhane's T2", false),
+    DUNNETT_T3("Dunnett's T3", false),
+    GAMES_HOWELL("Games-Howell", false),
+    DUNNETT_C("Dunnett's C", false)
 }
 
 enum class CorrCoefficient(val label: String) {
     PEARSON("Pearson"),
     SPEARMAN("Spearman"),
     KENDALL("Kendall's tau-b")
+}
+
+enum class SpearmanCiMethod(val label: String) {
+    FIELLER("Fieller, Hartley, and Pearson"),
+    BONETT_WRIGHT("Bonett and Wright"),
+    CARUSO_CLIFF("Caruso and Cliff")
+}
+
+enum class ExploreDisplayMode(val label: String) {
+    BOTH("Both"),
+    STATISTICS("Statistics"),
+    PLOTS("Plots")
+}
+
+enum class ExploreBoxplotMode(val label: String) {
+    FACTOR_TOGETHER("Factor levels together"),
+    DEPENDENTS_TOGETHER("Dependents together"),
+    NONE("None")
+}
+
+enum class ExploreSpreadLevelMode(val label: String) {
+    NONE("None"),
+    POWER_ESTIMATION("Power estimation"),
+    TRANSFORMED("Transformed"),
+    UNTRANSFORMED("Untransformed")
+}
+
+enum class ExploreTransformType(val label: String, val syntaxKeyword: String) {
+    NATURAL_LOG("Natural log", "LN"),
+    ONE_OVER_SQRT("1/Square root", "1/SQRT"),
+    RECIPROCAL("Reciprocal", "RECIPROCAL"),
+    SQRT("Square root", "SQRT"),
+    SQUARE("Square", "SQUARE"),
+    CUBE("Cube", "CUBE")
 }
 
 object InferentialAndScaleEngine {
@@ -157,8 +220,193 @@ object InferentialAndScaleEngine {
         )
     }
 
+    private fun weightedAveragePercentile(sorted: DoubleArray, p: Double): Double {
+        val n = sorted.size
+        if (n == 0) return 0.0
+        if (n == 1) return sorted[0]
+        val tc = p * (n + 1.0)
+        if (tc <= 1.0) return sorted[0]
+        if (tc >= n.toDouble()) return sorted[n - 1]
+        val loIdx = floor(tc).toInt() - 1
+        val frac = tc - floor(tc)
+        return sorted[loIdx] + frac * (sorted[loIdx + 1] - sorted[loIdx])
+    }
+
+    private fun tukeyHinges(sorted: DoubleArray): Triple<Double, Double, Double> {
+        val n = sorted.size
+        if (n == 0) return Triple(0.0, 0.0, 0.0)
+        if (n == 1) return Triple(sorted[0], sorted[0], sorted[0])
+        val med = percentile(sorted, 0.50)
+        val m = (n + 1.0) / 2.0
+        val hDepth = (floor(m) + 1.0) / 2.0
+        fun atOneBasedDepth(d: Double): Double {
+            val clamped = d.coerceIn(1.0, n.toDouble())
+            val lo = floor(clamped).toInt() - 1
+            val hi = ceil(clamped).toInt() - 1
+            val frac = clamped - floor(clamped)
+            return sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+        }
+        val q1 = atOneBasedDepth(hDepth)
+        val q3 = atOneBasedDepth(n + 1.0 - hDepth)
+        return Triple(q1, med, q3)
+    }
+
+    private fun applyExploreTransform(x: Double, type: ExploreTransformType): Double? = when (type) {
+        ExploreTransformType.NATURAL_LOG -> if (x > 0.0) kotlin.math.ln(x) else null
+        ExploreTransformType.ONE_OVER_SQRT -> if (x > 0.0) 1.0 / sqrt(x) else null
+        ExploreTransformType.RECIPROCAL -> if (abs(x) > 1e-12) 1.0 / x else null
+        ExploreTransformType.SQRT -> if (x >= 0.0) sqrt(x) else null
+        ExploreTransformType.SQUARE -> x * x
+        ExploreTransformType.CUBE -> x * x * x
+    }
+
+    private data class LeveneMethodRow(
+        val basis: String,
+        val statistic: Double,
+        val df1: Double,
+        val df2: Double,
+        val sig: Double
+    )
+
+    private fun computeLeveneFourRows(groupsSorted: List<DoubleArray>): List<LeveneMethodRow> {
+        val gCount = groupsSorted.size
+        if (gCount < 2) return emptyList()
+        val totalN = groupsSorted.sumOf { it.size }
+        if (totalN <= gCount) return emptyList()
+        val dfBetween = (gCount - 1).toDouble()
+        val dfWithin = (totalN - gCount).toDouble()
+
+        fun oneWayLevene(centers: DoubleArray, useWelchAdjustedDf: Boolean = false): LeveneMethodRow? {
+            val zMeans = DoubleArray(gCount)
+            var zGrandSum = 0.0
+            for (i in 0 until gCount) {
+                val arr = groupsSorted[i]
+                if (arr.isEmpty()) return null
+                var zs = 0.0
+                for (x in arr) zs += abs(x - centers[i])
+                zMeans[i] = zs / arr.size
+                zGrandSum += zs
+            }
+            val zGrand = zGrandSum / totalN
+            var zSsb = 0.0
+            var zSsw = 0.0
+            val zVarDen = DoubleArray(gCount)
+            for (i in 0 until gCount) {
+                val arr = groupsSorted[i]
+                zSsb += arr.size * (zMeans[i] - zGrand).pow(2)
+                var ssGroup = 0.0
+                for (x in arr) ssGroup += (abs(x - centers[i]) - zMeans[i]).pow(2)
+                zSsw += ssGroup
+                zVarDen[i] = ssGroup
+            }
+            val fVal = if (zSsw > 1e-12) (zSsb / dfBetween) / (zSsw / dfWithin) else 0.0
+            val effDf2 = if (!useWelchAdjustedDf) {
+                dfWithin
+            } else {
+                // Satterthwaite adjusted df for absolute deviations around group medians
+                var sumTerm = 0.0
+                for (i in 0 until gCount) {
+                    val term = (1.0 - groupsSorted[i].size.toDouble() / totalN) * zVarDen[i]
+                    sumTerm += term
+                }
+                val num = sumTerm * sumTerm
+                var den = 0.0
+                for (i in 0 until gCount) {
+                    val term = (1.0 - groupsSorted[i].size.toDouble() / totalN) * zVarDen[i]
+                    val d = (groupsSorted[i].size - 1).coerceAtLeast(1).toDouble()
+                    den += (term * term) / d
+                }
+                if (den > 1e-12) (num / den).coerceIn(1.0, dfWithin) else dfWithin
+            }
+            val pVal = ProbabilityDistributions.pValueF(fVal, dfBetween, effDf2)
+            return LeveneMethodRow("", fVal, dfBetween, effDf2, pVal)
+        }
+
+        val means = DoubleArray(gCount) { i -> groupsSorted[i].average() }
+        val medians = DoubleArray(gCount) { i -> percentile(groupsSorted[i], 0.50) }
+        val trimmedMeans = DoubleArray(gCount) { i ->
+            val arr = groupsSorted[i]
+            val kTrim = floor(arr.size * 0.05).toInt()
+            if (arr.size - 2 * kTrim > 0) {
+                var ts = 0.0
+                for (idx in kTrim until (arr.size - kTrim)) ts += arr[idx]
+                ts / (arr.size - 2 * kTrim)
+            } else arr.average()
+        }
+
+        val out = mutableListOf<LeveneMethodRow>()
+        oneWayLevene(means, false)?.let { out.add(it.copy(basis = "Based on Mean")) }
+        oneWayLevene(medians, false)?.let { out.add(it.copy(basis = "Based on Median")) }
+        oneWayLevene(medians, true)?.let { out.add(it.copy(basis = "Based on Median and with adjusted df")) }
+        oneWayLevene(trimmedMeans, false)?.let { out.add(it.copy(basis = "Based on trimmed mean")) }
+        return out
+    }
+
+    private fun buildExploreHistogramSpec(
+        sorted: DoubleArray,
+        title: String,
+        xLabel: String,
+        mean: Double,
+        sd: Double
+    ): ChartSpec {
+        val n = sorted.size
+        val minV = sorted.first()
+        val maxV = sorted.last()
+        val binCount = min(12, max(5, sqrt(n.toDouble()).roundToInt()))
+        val step = ((maxV - minV) / binCount).takeIf { it > 0.0 } ?: 1.0
+        val counts = IntArray(binCount)
+        for (x in sorted) {
+            val b = (((x - minV) / step).toInt()).coerceIn(0, binCount - 1)
+            counts[b]++
+        }
+        val labels = (0 until binCount).map { b ->
+            val lo = minV + b * step
+            if (abs(lo) >= 100) "${lo.roundToInt()}" else com.example.model.formatCleanDecimal(lo, 1)
+        }
+        return ChartSpec(
+            chartType = ChartType.HISTOGRAM,
+            title = title,
+            xAxisLabel = xLabel,
+            yAxisLabel = "Frequency",
+            categories = labels,
+            series = listOf(ChartBarSeries("Frequency", counts.map { it.toDouble() })),
+            showNormalCurve = true,
+            normalMean = mean,
+            normalStdDev = sd,
+            sampleCount = n
+        )
+    }
+
+    private fun buildExploreQQSpec(
+        sorted: DoubleArray,
+        title: String,
+        mean: Double,
+        sd: Double
+    ): ChartSpec {
+        val n = sorted.size
+        val safeSd = sd.coerceAtLeast(1e-9)
+        val countOut = min(n, 400)
+        val stride = if (n > 400) n / 400.0 else 1.0
+        val pts = ArrayList<ScatterPoint>(countOut)
+        for (k in 0 until countOut) {
+            val idx = (k * stride).toInt().coerceAtMost(n - 1)
+            val rankProb = (idx + 0.5) / n
+            val expVal = mean + safeSd * ProbabilityDistributions.normalInv(rankProb)
+            pts.add(ScatterPoint(x = sorted[idx], y = expVal))
+        }
+        return ChartSpec(
+            chartType = ChartType.QQ_PLOT,
+            title = title,
+            xAxisLabel = "Observed Value",
+            yAxisLabel = "Expected Normal",
+            scatterPoints = pts,
+            sampleCount = n,
+            referenceLine = true
+        )
+    }
+
     // -------------------------------------------------------------------------
-    // 1. EXPLORE (Descriptives, 5% Trimmed Mean, Normality, Stem-Leaf, Boxplot)
+    // 1. EXPLORE (Descriptives, M-Estimators, Percentiles, Outliers, Normality, Stem-Leaf, Histogram, Boxplot, Spread vs Level)
     // -------------------------------------------------------------------------
     fun runExplore(
         dataset: Dataset,
@@ -171,6 +419,13 @@ object InferentialAndScaleEngine {
         confidenceLevel: Double? = null,
         includeMEstimators: Boolean = false,
         includeOutliers: Boolean = false,
+        labelCasesVar: String? = null,
+        displayMode: ExploreDisplayMode = ExploreDisplayMode.BOTH,
+        includePercentiles: Boolean = false,
+        boxplotMode: ExploreBoxplotMode = ExploreBoxplotMode.FACTOR_TOGETHER,
+        includeHistogram: Boolean = false,
+        spreadLevelMode: ExploreSpreadLevelMode = ExploreSpreadLevelMode.NONE,
+        spreadTransform: ExploreTransformType = ExploreTransformType.NATURAL_LOG,
         options: AppOptions,
         syntaxUsed: String
     ): OutputSection {
@@ -178,39 +433,71 @@ object InferentialAndScaleEngine {
         val conf = (confidenceLevel ?: (1.0 - options.defaultAlpha)).coerceIn(0.50, 0.999)
         val alpha = 1.0 - conf
         val ciLbl = ciPercentLabel(conf)
-        val activeRows = dataset.activeCases()
+        val allIndexedRows = dataset.activeCasesWithIndices()
         val depVars = depVarNames.mapNotNull { dataset.getVariable(it) }
         val factorVar = factorVarName?.let { dataset.getVariable(it) }
+        val labelVar = labelCasesVar?.let { dataset.getVariable(it) }
         val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Explore"))
         if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
+
+        val showStats = displayMode != ExploreDisplayMode.PLOTS
+        val showPlots = displayMode != ExploreDisplayMode.STATISTICS
+        val effectiveBoxMode = if (!showPlots) ExploreBoxplotMode.NONE
+        else if (!includePlots && boxplotMode == ExploreBoxplotMode.FACTOR_TOGETHER) ExploreBoxplotMode.NONE
+        else boxplotMode
 
         val summaryRecords = mutableListOf<PivotRecord>()
         val descRecords = mutableListOf<PivotRecord>()
         val mEstRecords = mutableListOf<PivotRecord>()
+        val percentileRecords = mutableListOf<PivotRecord>()
         val extremeRecords = mutableListOf<PivotRecord>()
         val normRecords = mutableListOf<PivotRecord>()
+        val leveneRecords = mutableListOf<PivotRecord>()
+        val spreadEstRecords = mutableListOf<PivotRecord>()
+        val plotCharts = mutableListOf<OutputNode.ChartNode>()
+        val combinedBoxStats = mutableListOf<BoxplotStats>()
 
         try {
             for (dv in depVars) {
-                val groups: List<Pair<String, List<Map<String, String>>>> = if (factorVar != null) {
-                    activeRows
-                        .filter { !factorVar.isMissingValue(it[factorVar.name]) }
-                        .groupBy { factorVar.formatValue(it[factorVar.name].orEmpty(), true) }
+                val groups: List<Pair<String, List<Pair<Int, Map<String, String>>>>> = if (factorVar != null) {
+                    allIndexedRows
+                        .filter { !factorVar.isMissingValue(it.second[factorVar.name]) }
+                        .groupBy { factorVar.formatValue(it.second[factorVar.name].orEmpty(), true) }
                         .entries.sortedBy { it.key }.map { it.key to it.value }
                 } else {
-                    listOf("All Cases" to activeRows)
+                    listOf("All Cases" to allIndexedRows)
                 }
 
                 val boxStats = mutableListOf<BoxplotStats>()
+                val dvLbl = dv.displayHeader(options.outputVarDisplay)
+                val groupSortedArrays = mutableListOf<Pair<String, DoubleArray>>()
+                val spreadLogMedians = mutableListOf<Double>()
+                val spreadLogIqrs = mutableListOf<Double>()
+                val spreadLabels = mutableListOf<String>()
 
                 for ((grpLabel, grpRows) in groups) {
-                    val vals = extractDoubleArray(grpRows, dv)
+                    val pairs = ArrayList<Pair<Double, String>>(grpRows.size)
+                    var rCount = 0
+                    for ((origIdx, r) in grpRows) {
+                        EngineCancellation.checkInterrupt(rCount++)
+                        val raw = r[dv.name]
+                        if (dv.isMissingValue(raw)) continue
+                        val d = com.example.model.toLocalizedDoubleOrNull(raw) ?: continue
+                        val lblText = if (labelVar != null) {
+                            val lv = r[labelVar.name]
+                            if (lv.isNullOrBlank()) (origIdx + 1).toString() else labelVar.formatValue(lv, true)
+                        } else {
+                            (origIdx + 1).toString()
+                        }
+                        pairs.add(d to lblText)
+                    }
+                    pairs.sortBy { it.first }
+                    val vals = DoubleArray(pairs.size) { pairs[it].first }
                     try {
                         val validN = vals.size
                         val totalN = grpRows.size
                         val missN = totalN - validN
-                        val dvLabel = dv.displayHeader(options.outputVarDisplay)
-                        val grpTitle = if (factorVar != null) "$dvLabel ($grpLabel)" else dvLabel
+                        val grpTitle = if (factorVar != null) "$dvLbl ($grpLabel)" else dvLbl
 
                         summaryRecords.add(
                             PivotRecord(
@@ -225,7 +512,8 @@ object InferentialAndScaleEngine {
                         )
                         if (validN == 0) continue
 
-                        Arrays.sort(vals)
+                        groupSortedArrays.add(grpLabel to vals.copyOf())
+
                         var sum = 0.0
                         for (x in vals) sum += x
                         val mean = sum / validN
@@ -262,7 +550,13 @@ object InferentialAndScaleEngine {
                             2.0 * skewSe * sqrt((validN * validN - 1.0) / ((validN - 3.0) * (validN + 5.0)))
                         } else 0.0
 
-                        if (includeDescriptives) {
+                        if (median > 0.0 && iqr > 0.0) {
+                            spreadLogMedians.add(kotlin.math.ln(median))
+                            spreadLogIqrs.add(kotlin.math.ln(iqr))
+                            spreadLabels.add(grpLabel)
+                        }
+
+                        if (showStats && includeDescriptives) {
                             val statPairs = listOf(
                                 "Mean" to Triple(fmt3(mean), fmt3(se), ""),
                                 "$ciLbl CI Lower Bound" to Triple(fmt3(ciLo), "", ""),
@@ -288,7 +582,7 @@ object InferentialAndScaleEngine {
                             }
                         }
 
-                        if (includeMEstimators && validN >= 3) {
+                        if (showStats && includeMEstimators && validN >= 3) {
                             computeMEstimators(vals).forEach { (mName, mVal) ->
                                 mEstRecords.add(
                                     PivotRecord(
@@ -299,27 +593,61 @@ object InferentialAndScaleEngine {
                             }
                         }
 
-                        if (includeOutliers && validN >= 1) {
+                        if (showStats && includePercentiles && validN >= 1) {
+                            val (h25, h50, h75) = tukeyHinges(vals)
+                            percentileRecords.add(
+                                PivotRecord(
+                                    dimensions = mapOf("Group" to grpTitle, "Method" to "Weighted Average (Definition 1)"),
+                                    metrics = mapOf(
+                                        "5" to fmt3(weightedAveragePercentile(vals, 0.05)),
+                                        "10" to fmt3(weightedAveragePercentile(vals, 0.10)),
+                                        "25" to fmt3(weightedAveragePercentile(vals, 0.25)),
+                                        "50" to fmt3(weightedAveragePercentile(vals, 0.50)),
+                                        "75" to fmt3(weightedAveragePercentile(vals, 0.75)),
+                                        "90" to fmt3(weightedAveragePercentile(vals, 0.90)),
+                                        "95" to fmt3(weightedAveragePercentile(vals, 0.95))
+                                    )
+                                )
+                            )
+                            percentileRecords.add(
+                                PivotRecord(
+                                    dimensions = mapOf("Group" to grpTitle, "Method" to "Tukey's Hinges"),
+                                    metrics = mapOf(
+                                        "5" to "",
+                                        "10" to "",
+                                        "25" to fmt3(h25),
+                                        "50" to fmt3(h50),
+                                        "75" to fmt3(h75),
+                                        "90" to "",
+                                        "95" to ""
+                                    )
+                                )
+                            )
+                        }
+
+                        if (showStats && includeOutliers && validN >= 1) {
                             val hiCnt = min(5, validN)
                             for (rank in 0 until hiCnt) {
+                                val pair = pairs[validN - 1 - rank]
                                 extremeRecords.add(
                                     PivotRecord(
                                         dimensions = mapOf("Group" to grpTitle, "Extreme" to "Highest ${rank + 1}"),
-                                        metrics = mapOf("Value" to fmt3(vals[validN - 1 - rank]))
+                                        metrics = mapOf("Case Number" to pair.second, "Value" to fmt3(pair.first))
                                     )
                                 )
                             }
                             for (rank in 0 until hiCnt) {
+                                val pair = pairs[rank]
                                 extremeRecords.add(
                                     PivotRecord(
                                         dimensions = mapOf("Group" to grpTitle, "Extreme" to "Lowest ${rank + 1}"),
-                                        metrics = mapOf("Value" to fmt3(vals[rank]))
+                                        metrics = mapOf("Case Number" to pair.second, "Value" to fmt3(pair.first))
                                     )
                                 )
                             }
                         }
 
-                        if (includeNormality && validN >= 3) {
+                        if (showPlots && includeNormality && validN >= 3) {
                             val (ksD, ksDf, ksP) = ProbabilityDistributions.kolmogorovSmirnovLilliefors(vals, validN)
                             val (swW, swDf, swP) = ProbabilityDistributions.shapiroWilkTest(vals, validN)
                             normRecords.add(
@@ -335,47 +663,164 @@ object InferentialAndScaleEngine {
                                     )
                                 )
                             )
-                        }
-
-                        if (includeStemAndLeaf) {
-                            nodes.add(
-                                OutputNode.TextNode(
-                                    title = "Stem-and-Leaf Plot: $grpTitle",
-                                    body = buildStemAndLeafText(vals)
+                            plotCharts.add(
+                                OutputNode.ChartNode(
+                                    label = "Normal Q-Q Plot: $grpTitle",
+                                    chartSpec = buildExploreQQSpec(vals, "Normal Q-Q Plot of $grpTitle", mean, sd)
                                 )
                             )
                         }
 
-                        boxStats.add(
-                            BoxplotStats(
-                                category = grpLabel,
-                                min = vals.first(),
-                                q1 = q1,
-                                median = median,
-                                q3 = q3,
-                                max = vals.last(),
-                                mean = mean
+                        if (showPlots && includeHistogram && validN >= 2) {
+                            plotCharts.add(
+                                OutputNode.ChartNode(
+                                    label = "Histogram: $grpTitle",
+                                    chartSpec = buildExploreHistogramSpec(vals, "Histogram of $grpTitle", dvLbl, mean, sd)
+                                )
                             )
+                        }
+
+                        if (showPlots && includeStemAndLeaf) {
+                            plotCharts.let {
+                                nodes.add(
+                                    OutputNode.TextNode(
+                                        title = "Stem-and-Leaf Plot: $grpTitle",
+                                        body = buildStemAndLeafText(vals)
+                                    )
+                                )
+                            }
+                        }
+
+                        val bStat = BoxplotStats(
+                            category = grpLabel,
+                            min = vals.first(),
+                            q1 = q1,
+                            median = median,
+                            q3 = q3,
+                            max = vals.last(),
+                            mean = mean
                         )
+                        boxStats.add(bStat)
+                        if (effectiveBoxMode == ExploreBoxplotMode.DEPENDENTS_TOGETHER) {
+                            val depCat = if (factorVar != null) "${dv.name} ($grpLabel)" else dv.displayHeader(options.outputVarDisplay)
+                            combinedBoxStats.add(bStat.copy(category = depCat))
+                        }
                     } finally {
                         Arrays.fill(vals, 0.0)
                     }
                 }
 
-                if (includePlots && boxStats.isNotEmpty()) {
-                    nodes.add(
+                // Spread-versus-Level & 4-row Levene test across factor groups
+                if (showPlots && factorVar != null && spreadLevelMode != ExploreSpreadLevelMode.NONE && groupSortedArrays.size >= 2) {
+                    val arraysForLevene: List<DoubleArray> = if (spreadLevelMode == ExploreSpreadLevelMode.TRANSFORMED) {
+                        groupSortedArrays.mapNotNull { (_, arr) ->
+                            val buf = DoubleArray(arr.size)
+                            var k = 0
+                            for (v in arr) {
+                                val tv = applyExploreTransform(v, spreadTransform)
+                                if (tv != null && tv.isFinite()) buf[k++] = tv
+                            }
+                            if (k > 0) {
+                                val trimmed = buf.copyOf(k)
+                                Arrays.sort(trimmed)
+                                trimmed
+                            } else null
+                        }
+                    } else {
+                        groupSortedArrays.map { it.second }
+                    }
+
+                    if (arraysForLevene.size >= 2) {
+                        val levRows = computeLeveneFourRows(arraysForLevene)
+                        val depTitle = if (spreadLevelMode == ExploreSpreadLevelMode.TRANSFORMED) {
+                            "$dvLbl [${spreadTransform.label}]"
+                        } else dvLbl
+                        for (row in levRows) {
+                            leveneRecords.add(
+                                PivotRecord(
+                                    dimensions = mapOf("Dependent" to depTitle, "Method" to row.basis),
+                                    metrics = mapOf(
+                                        "Levene Statistic" to fmt3(row.statistic),
+                                        "df1" to row.df1.toInt().toString(),
+                                        "df2" to if (abs(row.df2 - row.df2.roundToInt()) < 1e-4) row.df2.roundToInt().toString() else fmt3(row.df2),
+                                        "Sig." to ProbabilityDistributions.formatSig(row.sig)
+                                    )
+                                )
+                            )
+                        }
+                    }
+
+                    if (spreadLogMedians.size >= 2) {
+                        val mx = spreadLogMedians.average()
+                        val my = spreadLogIqrs.average()
+                        var num = 0.0
+                        var den = 0.0
+                        val pts = mutableListOf<ScatterPoint>()
+                        for (i in spreadLogMedians.indices) {
+                            val dx = spreadLogMedians[i] - mx
+                            num += dx * (spreadLogIqrs[i] - my)
+                            den += dx * dx
+                            pts.add(ScatterPoint(x = spreadLogMedians[i], y = spreadLogIqrs[i], group = spreadLabels[i]))
+                        }
+                        val slope = if (den > 1e-12) num / den else 0.0
+                        val power = 1.0 - slope
+                        spreadEstRecords.add(
+                            PivotRecord(
+                                dimensions = mapOf("Dependent" to dvLbl),
+                                metrics = mapOf(
+                                    "Slope" to fmt3(slope),
+                                    "Power for Transformation" to fmt3(power)
+                                )
+                            )
+                        )
+                        plotCharts.add(
+                            OutputNode.ChartNode(
+                                label = "Spread vs. Level Plot (${dv.name})",
+                                chartSpec = ChartSpec(
+                                    chartType = ChartType.SCATTER,
+                                    title = "Spread vs. Level Plot of $dvLbl",
+                                    subtitle = "Slope = ${fmt3(slope)}, Estimated Power = ${fmt3(power)}",
+                                    xAxisLabel = "Log of Median",
+                                    yAxisLabel = "Log of Interquartile Range",
+                                    scatterPoints = pts,
+                                    referenceLine = true
+                                )
+                            )
+                        )
+                    }
+                }
+
+                groupSortedArrays.forEach { Arrays.fill(it.second, 0.0) }
+
+                if (effectiveBoxMode == ExploreBoxplotMode.FACTOR_TOGETHER && boxStats.isNotEmpty()) {
+                    plotCharts.add(
                         OutputNode.ChartNode(
                             label = "Boxplot: ${dv.name}",
                             chartSpec = ChartSpec(
                                 chartType = ChartType.BOXPLOT,
-                                title = "Boxplot of ${dv.displayHeader(options.outputVarDisplay)}",
+                                title = "Boxplot of $dvLbl",
                                 xAxisLabel = factorVar?.displayHeader(options.outputVarDisplay) ?: "",
-                                yAxisLabel = dv.displayHeader(options.outputVarDisplay),
+                                yAxisLabel = dvLbl,
                                 boxplotStats = boxStats
                             )
                         )
                     )
                 }
+            }
+
+            if (effectiveBoxMode == ExploreBoxplotMode.DEPENDENTS_TOGETHER && combinedBoxStats.isNotEmpty()) {
+                plotCharts.add(
+                    OutputNode.ChartNode(
+                        label = "Boxplot (Dependents Together)",
+                        chartSpec = ChartSpec(
+                            chartType = ChartType.BOXPLOT,
+                            title = "Boxplot (Dependents Together)",
+                            xAxisLabel = factorVar?.displayHeader(options.outputVarDisplay) ?: "Variable",
+                            yAxisLabel = "Value",
+                            boxplotStats = combinedBoxStats
+                        )
+                    )
+                )
             }
 
             if (summaryRecords.isNotEmpty()) {
@@ -420,6 +865,20 @@ object InferentialAndScaleEngine {
                     )
                 )
             }
+            if (percentileRecords.isNotEmpty()) {
+                nodes.add(
+                    OutputNode.PivotTableNode(
+                        label = "Percentiles",
+                        title = "Percentiles",
+                        allDimensions = listOf("Group", "Method"),
+                        rowDimensions = listOf("Group", "Method"),
+                        colDimensions = emptyList(),
+                        metricColumns = listOf("5", "10", "25", "50", "75", "90", "95"),
+                        records = percentileRecords,
+                        tableLookStyle = look
+                    )
+                )
+            }
             if (extremeRecords.isNotEmpty()) {
                 nodes.add(
                     OutputNode.PivotTableNode(
@@ -428,7 +887,7 @@ object InferentialAndScaleEngine {
                         allDimensions = listOf("Group", "Extreme"),
                         rowDimensions = listOf("Group", "Extreme"),
                         colDimensions = emptyList(),
-                        metricColumns = listOf("Value"),
+                        metricColumns = listOf("Case Number", "Value"),
                         records = extremeRecords,
                         tableLookStyle = look
                     )
@@ -449,6 +908,35 @@ object InferentialAndScaleEngine {
                     )
                 )
             }
+            if (leveneRecords.isNotEmpty()) {
+                nodes.add(
+                    OutputNode.PivotTableNode(
+                        label = "Test of Homogeneity of Variance",
+                        title = "Test of Homogeneity of Variance (Levene)",
+                        allDimensions = listOf("Dependent", "Method"),
+                        rowDimensions = listOf("Dependent", "Method"),
+                        colDimensions = emptyList(),
+                        metricColumns = listOf("Levene Statistic", "df1", "df2", "Sig."),
+                        records = leveneRecords,
+                        tableLookStyle = look
+                    )
+                )
+            }
+            if (spreadEstRecords.isNotEmpty()) {
+                nodes.add(
+                    OutputNode.PivotTableNode(
+                        label = "Spread-versus-Level Power Estimation",
+                        title = "Spread-versus-Level (Power Estimation)",
+                        allDimensions = listOf("Dependent"),
+                        rowDimensions = listOf("Dependent"),
+                        colDimensions = emptyList(),
+                        metricColumns = listOf("Slope", "Power for Transformation"),
+                        records = spreadEstRecords,
+                        tableLookStyle = look
+                    )
+                )
+            }
+            nodes.addAll(plotCharts)
         } finally {
             MemoryResourceGuard.releaseAfterProcedure()
         }
@@ -573,8 +1061,44 @@ object InferentialAndScaleEngine {
         return OutputSection(title = if (isQQPlot) "Q-Q Plots" else "P-P Plots", nodes = nodes)
     }
 
+    private fun invertSquareMatrix(mat: DoubleArray, dim: Int): DoubleArray? {
+        if (dim <= 0) return null
+        val a = mat.copyOf()
+        val inv = DoubleArray(dim * dim) { i -> if (i / dim == i % dim) 1.0 else 0.0 }
+        for (col in 0 until dim) {
+            var pivotRow = col
+            var best = abs(a[col * dim + col])
+            for (r in col + 1 until dim) {
+                val cand = abs(a[r * dim + col])
+                if (cand > best) { best = cand; pivotRow = r }
+            }
+            if (best < 1e-12) return null
+            if (pivotRow != col) {
+                for (c in 0 until dim) {
+                    val tmpA = a[col * dim + c]; a[col * dim + c] = a[pivotRow * dim + c]; a[pivotRow * dim + c] = tmpA
+                    val tmpI = inv[col * dim + c]; inv[col * dim + c] = inv[pivotRow * dim + c]; inv[pivotRow * dim + c] = tmpI
+                }
+            }
+            val diag = a[col * dim + col]
+            for (c in 0 until dim) {
+                a[col * dim + c] /= diag
+                inv[col * dim + c] /= diag
+            }
+            for (r in 0 until dim) {
+                if (r == col) continue
+                val factor = a[r * dim + col]
+                if (abs(factor) < 1e-15) continue
+                for (c in 0 until dim) {
+                    a[r * dim + c] -= factor * a[col * dim + c]
+                    inv[r * dim + c] -= factor * inv[col * dim + c]
+                }
+            }
+        }
+        return inv
+    }
+
     // -------------------------------------------------------------------------
-    // 3. RELIABILITY ANALYSIS (Alpha, Split-Half, Parallel, Strict Parallel)
+    // 3. RELIABILITY ANALYSIS (Alpha, Split-Half, Guttman, Parallel, Strict Parallel)
     // -------------------------------------------------------------------------
     fun runReliability(
         dataset: Dataset,
@@ -586,6 +1110,20 @@ object InferentialAndScaleEngine {
         alpha: Double? = null,
         includeIcc: Boolean = false,
         includeAnovaTable: Boolean = false,
+        scaleLabel: String = "",
+        descriptivesItem: Boolean? = null,
+        descriptivesScale: Boolean = true,
+        interItemCovariances: Boolean = false,
+        summaryMeans: Boolean = false,
+        summaryVariances: Boolean = false,
+        summaryCovariances: Boolean = false,
+        summaryCorrelations: Boolean = false,
+        anovaMode: ReliabilityAnovaMode = ReliabilityAnovaMode.NONE,
+        hotellingT2: Boolean = false,
+        tukeyAdditivity: Boolean = false,
+        iccModel: IccModel = IccModel.TWOWAY_MIXED,
+        iccType: IccType = IccType.CONSISTENCY,
+        iccTestValue: Double = 0.0,
         options: AppOptions,
         syntaxUsed: String
     ): OutputSection {
@@ -595,12 +1133,16 @@ object InferentialAndScaleEngine {
         val vars = itemNames.mapNotNull { dataset.getVariable(it) }
         val activeRows = dataset.activeCases()
         val k = vars.size
-        val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Reliability"))
+        val titleText = if (scaleLabel.isNotBlank()) "Reliability: ${scaleLabel.trim()}" else "Reliability"
+        val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = titleText))
         if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
         if (k < 2) {
             nodes.add(OutputNode.TextNode(title = "Reliability Warning", body = "Select at least 2 numeric item variables."))
             return OutputSection(title = "Reliability", nodes = nodes)
         }
+
+        val showItemDescriptives = descriptivesItem ?: summaryItemStats
+        val effectiveAnovaMode = if (anovaMode != ReliabilityAnovaMode.NONE) anovaMode else if (includeAnovaTable) ReliabilityAnovaMode.F_TEST else ReliabilityAnovaMode.NONE
 
         // Listwise valid matrix stored flat row-major: n x k
         val validList = ArrayList<DoubleArray>(activeRows.size)
@@ -695,6 +1237,7 @@ object InferentialAndScaleEngine {
                 }
             }
             val totalVar = sumCov.coerceAtLeast(1e-12)
+            val totalMean = itemMeans.sum()
             val alphaVal = (k.toDouble() / (k - 1)) * (1.0 - sumItemVar / totalVar)
             val meanCorr = sumCorrOffDiag / (k * (k - 1))
             val alphaStd = (k * meanCorr) / (1.0 + (k - 1) * meanCorr).coerceAtLeast(1e-12)
@@ -780,6 +1323,60 @@ object InferentialAndScaleEngine {
                         )
                     )
                 }
+                ReliabilityModel.GUTTMAN -> {
+                    val l1 = 1.0 - sumItemVar / totalVar
+                    var offSqSum = 0.0
+                    var maxRowSqCov = 0.0
+                    for (i in 0 until k) {
+                        var rowSq = 0.0
+                        for (j in 0 until k) {
+                            if (i != j) {
+                                val c2 = cov[i * k + j] * cov[i * k + j]
+                                offSqSum += c2
+                                rowSq += c2
+                            }
+                        }
+                        if (rowSq > maxRowSqCov) maxRowSqCov = rowSq
+                    }
+                    val l2 = l1 + sqrt((k.toDouble() / (k - 1)) * offSqSum) / totalVar
+                    val l3 = alphaVal
+                    val half1 = (k + 1) / 2
+                    var totVar1 = 0.0; var totVar2 = 0.0
+                    for (i in 0 until half1) for (j in 0 until half1) totVar1 += cov[i * k + j]
+                    for (i in half1 until k) for (j in half1 until k) totVar2 += cov[i * k + j]
+                    val l4 = 2.0 * (1.0 - (totVar1 + totVar2) / totalVar)
+                    val l5 = l1 + (2.0 * sqrt(maxRowSqCov)) / totalVar
+                    val invCov = if (k <= 60) invertSquareMatrix(cov, k) else null
+                    val sumErrorVar = if (invCov != null) {
+                        (0 until k).sumOf { j -> val d = invCov[j * k + j]; if (d > 1e-12) (1.0 / d).coerceAtMost(itemVars[j]) else itemVars[j] }
+                    } else {
+                        (0 until k).sumOf { i ->
+                            val maxR = (0 until k).filter { it != i }.maxOfOrNull { j -> abs(corr[i * k + j]) } ?: 0.0
+                            itemVars[i] * (1.0 - maxR * maxR).coerceAtLeast(0.0)
+                        }
+                    }
+                    val l6 = 1.0 - sumErrorVar / totalVar
+                    nodes.add(
+                        OutputNode.PivotTableNode(
+                            label = "Reliability Statistics (Guttman)",
+                            title = "Reliability Statistics (Guttman Lambda)",
+                            allDimensions = listOf("Lambda"),
+                            rowDimensions = listOf("Lambda"),
+                            colDimensions = emptyList(),
+                            metricColumns = listOf("Value"),
+                            records = listOf(
+                                PivotRecord(mapOf("Lambda" to "Lambda 1"), mapOf("Value" to fmt3(l1))),
+                                PivotRecord(mapOf("Lambda" to "Lambda 2"), mapOf("Value" to fmt3(l2))),
+                                PivotRecord(mapOf("Lambda" to "Lambda 3 (Alpha)"), mapOf("Value" to fmt3(l3))),
+                                PivotRecord(mapOf("Lambda" to "Lambda 4 (Split-Half)"), mapOf("Value" to fmt3(l4))),
+                                PivotRecord(mapOf("Lambda" to "Lambda 5"), mapOf("Value" to fmt3(l5))),
+                                PivotRecord(mapOf("Lambda" to "Lambda 6 (Guttman SMC)"), mapOf("Value" to fmt3(l6))),
+                                PivotRecord(mapOf("Lambda" to "N of Items"), mapOf("Value" to k.toString()))
+                            ),
+                            tableLookStyle = look
+                        )
+                    )
+                }
                 ReliabilityModel.PARALLEL, ReliabilityModel.STRICT_PARALLEL -> {
                     val commonMean = itemMeans.average()
                     val commonVar = itemVars.average()
@@ -813,7 +1410,7 @@ object InferentialAndScaleEngine {
                 }
             }
 
-            if (summaryItemStats) {
+            if (showItemDescriptives) {
                 nodes.add(
                     OutputNode.PivotTableNode(
                         label = "Item Statistics",
@@ -859,8 +1456,86 @@ object InferentialAndScaleEngine {
                 )
             }
 
+            if (interItemCovariances && k <= 20) {
+                val recs = mutableListOf<PivotRecord>()
+                for (i in 0 until k) {
+                    for (j in 0 until k) {
+                        recs.add(
+                            PivotRecord(
+                                dimensions = mapOf("Row" to vars[i].name, "Column" to vars[j].name),
+                                metrics = mapOf("Cov" to fmt3(cov[i * k + j]))
+                            )
+                        )
+                    }
+                }
+                nodes.add(
+                    OutputNode.PivotTableNode(
+                        label = "Inter-Item Covariance Matrix",
+                        title = "Inter-Item Covariance Matrix",
+                        allDimensions = listOf("Row", "Column"),
+                        rowDimensions = listOf("Row"),
+                        colDimensions = listOf("Column"),
+                        metricColumns = listOf("Cov"),
+                        records = recs,
+                        tableLookStyle = look
+                    )
+                )
+            }
+
+            if (summaryMeans || summaryVariances || summaryCovariances || summaryCorrelations) {
+                val sumRecs = mutableListOf<PivotRecord>()
+                fun addSummaryRow(label: String, values: DoubleArray) {
+                    if (values.isEmpty()) return
+                    val m = values.average()
+                    val mn = values.min()
+                    val mx = values.max()
+                    val rng = mx - mn
+                    val ratio = if (abs(mn) > 1e-12) mx / mn else Double.NaN
+                    val v = if (values.size >= 2) values.sumOf { (it - m).pow(2) } / (values.size - 1) else 0.0
+                    sumRecs.add(
+                        PivotRecord(
+                            dimensions = mapOf("Statistic" to label),
+                            metrics = mapOf(
+                                "Mean" to fmt3(m),
+                                "Minimum" to fmt3(mn),
+                                "Maximum" to fmt3(mx),
+                                "Range" to fmt3(rng),
+                                "Maximum / Minimum" to if (ratio.isNaN()) "." else fmt3(ratio),
+                                "Variance" to fmt3(v),
+                                "N of Items" to k.toString()
+                            )
+                        )
+                    )
+                }
+                if (summaryMeans) addSummaryRow("Item Means", itemMeans)
+                if (summaryVariances) addSummaryRow("Item Variances", itemVars)
+                val offCovs = DoubleArray(k * (k - 1))
+                val offCorrs = DoubleArray(k * (k - 1))
+                var offIdx = 0
+                for (i in 0 until k) for (j in 0 until k) if (i != j) {
+                    offCovs[offIdx] = cov[i * k + j]
+                    offCorrs[offIdx] = corr[i * k + j]
+                    offIdx++
+                }
+                if (summaryCovariances) addSummaryRow("Inter-Item Covariances", offCovs)
+                if (summaryCorrelations) addSummaryRow("Inter-Item Correlations", offCorrs)
+                if (sumRecs.isNotEmpty()) {
+                    nodes.add(
+                        OutputNode.PivotTableNode(
+                            label = "Summary Item Statistics",
+                            title = "Summary Item Statistics",
+                            allDimensions = listOf("Statistic"),
+                            rowDimensions = listOf("Statistic"),
+                            colDimensions = emptyList(),
+                            metricColumns = listOf("Mean", "Minimum", "Maximum", "Range", "Maximum / Minimum", "Variance", "N of Items"),
+                            records = sumRecs,
+                            tableLookStyle = look
+                        )
+                    )
+                }
+            }
+
             if (scaleIfDeleted) {
-                val totalMean = itemMeans.sum()
                 val itRecords = vars.mapIndexed { i, v ->
                     val delMean = totalMean - itemMeans[i]
                     var covWithItem = 0.0
@@ -901,7 +1576,32 @@ object InferentialAndScaleEngine {
                 )
             }
 
-            if (includeAnovaTable || includeIcc) {
+            if (descriptivesScale) {
+                nodes.add(
+                    OutputNode.PivotTableNode(
+                        label = "Scale Statistics",
+                        title = "Scale Statistics",
+                        allDimensions = listOf("Scale"),
+                        rowDimensions = listOf("Scale"),
+                        colDimensions = emptyList(),
+                        metricColumns = listOf("Mean", "Variance", "Std. Deviation", "N of Items"),
+                        records = listOf(
+                            PivotRecord(
+                                dimensions = mapOf("Scale" to scaleLabel.ifBlank { "Scale" }),
+                                metrics = mapOf(
+                                    "Mean" to fmt2(totalMean),
+                                    "Variance" to fmt2(totalVar),
+                                    "Std. Deviation" to fmt3(sqrt(totalVar)),
+                                    "N of Items" to k.toString()
+                                )
+                            )
+                        ),
+                        tableLookStyle = look
+                    )
+                )
+            }
+
+            if (effectiveAnovaMode != ReliabilityAnovaMode.NONE || includeIcc || hotellingT2 || tukeyAdditivity) {
                 val grandMean = itemMeans.average()
                 var ssBetweenPeople = 0.0
                 for (rIdx in 0 until n) {
@@ -927,55 +1627,192 @@ object InferentialAndScaleEngine {
                 val fItems = msBI / msRes
                 val pItems = ProbabilityDistributions.pValueF(fItems, dfBI, dfRes)
 
-                if (includeAnovaTable) {
+                if (effectiveAnovaMode != ReliabilityAnovaMode.NONE || tukeyAdditivity) {
+                    val anovaRows = mutableListOf<PivotRecord>()
+                    anovaRows.add(PivotRecord(mapOf("Source" to "Between People"), mapOf("Sum of Squares" to fmt3(ssBetweenPeople), "df" to "${dfBP.toInt()}", "Mean Square" to fmt3(msBP), "Test" to "", "Sig." to "")))
+
+                    var nonAddNote = ""
+                    when (effectiveAnovaMode) {
+                        ReliabilityAnovaMode.F_TEST, ReliabilityAnovaMode.NONE -> {
+                            anovaRows.add(PivotRecord(mapOf("Source" to "Within People - Between Items"), mapOf("Sum of Squares" to fmt3(ssBetweenItems), "df" to "${dfBI.toInt()}", "Mean Square" to fmt3(msBI), "Test" to "F = ${fmt3(fItems)}", "Sig." to ProbabilityDistributions.formatSig(pItems))))
+                        }
+                        ReliabilityAnovaMode.FRIEDMAN -> {
+                            val rankSums = DoubleArray(k)
+                            var tieSum = 0.0
+                            for (row in validList) {
+                                val order = (0 until k).sortedBy { row[it] }
+                                var pos = 0
+                                while (pos < k) {
+                                    var end = pos
+                                    while (end + 1 < k && abs(row[order[end + 1]] - row[order[pos]]) < 1e-12) end++
+                                    val avgR = 0.5 * (pos + end) + 1.0
+                                    val tLen = end - pos + 1
+                                    if (tLen > 1) tieSum += tLen.toDouble().pow(3) - tLen
+                                    for (idx in pos..end) rankSums[order[idx]] += avgR
+                                    pos = end + 1
+                                }
+                            }
+                            val meanRank = n * (k + 1) / 2.0
+                            val ssRank = rankSums.sumOf { (it - meanRank).pow(2) }
+                            val denomF = (n * k * (k + 1) / 12.0 - tieSum / (12.0 * (k - 1))).coerceAtLeast(1e-12)
+                            val chiSqF = ssRank / denomF
+                            val pFried = ProbabilityDistributions.pValueChiSquare(chiSqF, dfBI)
+                            anovaRows.add(PivotRecord(mapOf("Source" to "Within People - Between Items"), mapOf("Sum of Squares" to fmt3(ssBetweenItems), "df" to "${dfBI.toInt()}", "Mean Square" to fmt3(msBI), "Test" to "Friedman χ² = ${fmt3(chiSqF)}", "Sig." to ProbabilityDistributions.formatSig(pFried))))
+                        }
+                        ReliabilityAnovaMode.COCHRAN_Q -> {
+                            val colPos = DoubleArray(k)
+                            val rowPos = DoubleArray(n)
+                            var tPos = 0.0
+                            for (rIdx in 0 until n) {
+                                for (j in 0 until k) {
+                                    if (abs(validList[rIdx][j]) > 1e-12) {
+                                        colPos[j] += 1.0
+                                        rowPos[rIdx] += 1.0
+                                        tPos += 1.0
+                                    }
+                                }
+                            }
+                            val denomQ = (k * tPos - rowPos.sumOf { it * it }).coerceAtLeast(1e-12)
+                            val qStat = ((k - 1) * (k * colPos.sumOf { it * it } - tPos * tPos)) / denomQ
+                            val pQ = ProbabilityDistributions.pValueChiSquare(qStat.coerceAtLeast(0.0), dfBI)
+                            anovaRows.add(PivotRecord(mapOf("Source" to "Within People - Between Items"), mapOf("Sum of Squares" to fmt3(ssBetweenItems), "df" to "${dfBI.toInt()}", "Mean Square" to fmt3(msBI), "Test" to "Cochran Q = ${fmt3(qStat)}", "Sig." to ProbabilityDistributions.formatSig(pQ))))
+                        }
+                    }
+
+                    if (tukeyAdditivity && dfRes >= 2.0) {
+                        var numT = 0.0
+                        for (rIdx in 0 until n) {
+                            val pDev = totalScores[rIdx] / k - grandMean
+                            for (j in 0 until k) {
+                                numT += validList[rIdx][j] * pDev * (itemMeans[j] - grandMean)
+                            }
+                        }
+                        val denT = (ssBetweenPeople / k * ssBetweenItems / n).coerceAtLeast(1e-12)
+                        val ssNonAdd = ((numT * numT) / denT).coerceIn(0.0, ssResidual * 0.9999)
+                        val ssBal = (ssResidual - ssNonAdd).coerceAtLeast(1e-12)
+                        val dfBal = (dfRes - 1.0).coerceAtLeast(1.0)
+                        val msBal = ssBal / dfBal
+                        val fNonAdd = ssNonAdd / msBal
+                        val pNonAdd = ProbabilityDistributions.pValueF(fNonAdd, 1.0, dfBal)
+                        val slopeT = numT / denT
+                        val tukeyPower = 1.0 - grandMean * slopeT
+                        nonAddNote = "Tukey's estimate of power to which observations must be raised to achieve additivity = ${fmt3(tukeyPower)}."
+                        anovaRows.add(PivotRecord(mapOf("Source" to "Within People - Residual - Nonadditivity"), mapOf("Sum of Squares" to fmt3(ssNonAdd), "df" to "1", "Mean Square" to fmt3(ssNonAdd), "Test" to "F = ${fmt3(fNonAdd)}", "Sig." to ProbabilityDistributions.formatSig(pNonAdd))))
+                        anovaRows.add(PivotRecord(mapOf("Source" to "Within People - Residual - Balance"), mapOf("Sum of Squares" to fmt3(ssBal), "df" to "${dfBal.toInt()}", "Mean Square" to fmt3(msBal), "Test" to "", "Sig." to "")))
+                    } else {
+                        anovaRows.add(PivotRecord(mapOf("Source" to "Within People - Residual"), mapOf("Sum of Squares" to fmt3(ssResidual), "df" to "${dfRes.toInt()}", "Mean Square" to fmt3(msRes), "Test" to "", "Sig." to "")))
+                    }
+                    anovaRows.add(PivotRecord(mapOf("Source" to "Total"), mapOf("Sum of Squares" to fmt3(ssTotal), "df" to "${n * k - 1}", "Mean Square" to fmt3(ssTotal / (n * k - 1).coerceAtLeast(1)), "Test" to "", "Sig." to ""), isTotalRow = true))
+
                     nodes.add(
                         OutputNode.PivotTableNode(
                             label = "ANOVA",
-                            title = "ANOVA",
+                            title = if (effectiveAnovaMode == ReliabilityAnovaMode.FRIEDMAN) "ANOVA with Friedman's Test" else if (effectiveAnovaMode == ReliabilityAnovaMode.COCHRAN_Q) "ANOVA with Cochran's Test" else "ANOVA",
+                            footnote = nonAddNote,
                             allDimensions = listOf("Source"),
                             rowDimensions = listOf("Source"),
                             colDimensions = emptyList(),
-                            metricColumns = listOf("Sum of Squares", "df", "Mean Square", "F", "Sig."),
-                            records = listOf(
-                                PivotRecord(mapOf("Source" to "Between People"), mapOf("Sum of Squares" to fmt3(ssBetweenPeople), "df" to "${dfBP.toInt()}", "Mean Square" to fmt3(msBP), "F" to "", "Sig." to "")),
-                                PivotRecord(mapOf("Source" to "Within People - Between Items"), mapOf("Sum of Squares" to fmt3(ssBetweenItems), "df" to "${dfBI.toInt()}", "Mean Square" to fmt3(msBI), "F" to fmt3(fItems), "Sig." to ProbabilityDistributions.formatSig(pItems))),
-                                PivotRecord(mapOf("Source" to "Within People - Residual"), mapOf("Sum of Squares" to fmt3(ssResidual), "df" to "${dfRes.toInt()}", "Mean Square" to fmt3(msRes), "F" to "", "Sig." to "")),
-                                PivotRecord(mapOf("Source" to "Total"), mapOf("Sum of Squares" to fmt3(ssTotal), "df" to "${n * k - 1}", "Mean Square" to fmt3(ssTotal / (n * k - 1).coerceAtLeast(1)), "F" to "", "Sig." to ""), isTotalRow = true)
-                            ),
+                            metricColumns = listOf("Sum of Squares", "df", "Mean Square", "Test", "Sig."),
+                            records = anovaRows,
                             tableLookStyle = look
                         )
                     )
                 }
 
+                if (hotellingT2 && n > k) {
+                    val m = k - 1
+                    val dMeans = DoubleArray(m) { j -> itemMeans[j] - itemMeans[j + 1] }
+                    val dCov = DoubleArray(m * m)
+                    for (a in 0 until m) {
+                        for (b in 0 until m) {
+                            dCov[a * m + b] = cov[a * k + b] - cov[a * k + (b + 1)] - cov[(a + 1) * k + b] + cov[(a + 1) * k + (b + 1)]
+                        }
+                    }
+                    val invD = invertSquareMatrix(dCov, m)
+                    if (invD != null) {
+                        var t2 = 0.0
+                        for (a in 0 until m) for (b in 0 until m) t2 += dMeans[a] * invD[a * m + b] * dMeans[b]
+                        t2 = (n * t2).coerceAtLeast(0.0)
+                        val df1H = m.toDouble()
+                        val df2H = (n - k + 1).toDouble()
+                        val fH = t2 * df2H / ((n - 1) * m).coerceAtLeast(1)
+                        val pH = ProbabilityDistributions.pValueF(fH, df1H, df2H)
+                        nodes.add(
+                            OutputNode.PivotTableNode(
+                                label = "Hotelling's T-Squared Test",
+                                title = "Hotelling's T-Squared Test",
+                                allDimensions = listOf("Test"),
+                                rowDimensions = listOf("Test"),
+                                colDimensions = emptyList(),
+                                metricColumns = listOf("Hotelling's T-Squared", "F", "df1", "df2", "Sig."),
+                                records = listOf(
+                                    PivotRecord(
+                                        dimensions = mapOf("Test" to "Equality of Item Means"),
+                                        metrics = mapOf(
+                                            "Hotelling's T-Squared" to fmt3(t2),
+                                            "F" to fmt3(fH),
+                                            "df1" to "${df1H.toInt()}",
+                                            "df2" to "${df2H.toInt()}",
+                                            "Sig." to ProbabilityDistributions.formatSig(pH)
+                                        )
+                                    )
+                                ),
+                                tableLookStyle = look
+                            )
+                        )
+                    }
+                }
+
                 if (includeIcc) {
-                    // Two-Way Random Consistency ICC(C,1) & ICC(C,k), plus Absolute Agreement ICC(A,1) & ICC(A,k)
-                    val iccSingleCons = ((msBP - msRes) / (msBP + (k - 1) * msRes).coerceAtLeast(1e-12)).coerceIn(-1.0, 1.0)
-                    val iccAvgCons = ((msBP - msRes) / msBP.coerceAtLeast(1e-12)).coerceIn(-1.0, 1.0)
-                    val fCons = msBP / msRes.coerceAtLeast(1e-12)
-                    val pCons = ProbabilityDistributions.pValueF(fCons, dfBP, dfRes)
-                    val fL = fCons / fCritical(dfBP, dfRes, cleanAlpha / 2.0).coerceAtLeast(1e-9)
-                    val fU = fCons * fCritical(dfRes, dfBP, cleanAlpha / 2.0)
-                    val singleConsLo = ((fL - 1.0) / (fL + k - 1.0)).coerceIn(-1.0, 1.0)
-                    val singleConsHi = ((fU - 1.0) / (fU + k - 1.0)).coerceIn(-1.0, 1.0)
-                    val avgConsLo = (1.0 - 1.0 / fL.coerceAtLeast(1e-9)).coerceIn(-1.0, 1.0)
-                    val avgConsHi = (1.0 - 1.0 / fU.coerceAtLeast(1e-9)).coerceIn(-1.0, 1.0)
+                    val r0 = iccTestValue.coerceIn(-0.99, 0.99)
+                    val denomDf = if (iccModel == IccModel.ONEWAY_RANDOM) dfWP else dfRes
+                    val msDenom = if (iccModel == IccModel.ONEWAY_RANDOM) msWP else msRes
 
-                    val iccSingleAbs = ((msBP - msRes) / (msBP + (k - 1) * msRes + (k.toDouble() / n) * (msBI - msRes)).coerceAtLeast(1e-12)).coerceIn(-1.0, 1.0)
-                    val iccAvgAbs = ((msBP - msRes) / (msBP + (msBI - msRes) / n).coerceAtLeast(1e-12)).coerceIn(-1.0, 1.0)
+                    val (iccSingle, iccAvg) = when (iccModel) {
+                        IccModel.ONEWAY_RANDOM -> {
+                            val s = ((msBP - msWP) / (msBP + (k - 1) * msWP).coerceAtLeast(1e-12)).coerceIn(-1.0, 1.0)
+                            val a = ((msBP - msWP) / msBP.coerceAtLeast(1e-12)).coerceIn(-1.0, 1.0)
+                            s to a
+                        }
+                        IccModel.TWOWAY_RANDOM, IccModel.TWOWAY_MIXED -> {
+                            if (iccType == IccType.CONSISTENCY) {
+                                val s = ((msBP - msRes) / (msBP + (k - 1) * msRes).coerceAtLeast(1e-12)).coerceIn(-1.0, 1.0)
+                                val a = ((msBP - msRes) / msBP.coerceAtLeast(1e-12)).coerceIn(-1.0, 1.0)
+                                s to a
+                            } else {
+                                val s = ((msBP - msRes) / (msBP + (k - 1) * msRes + (k.toDouble() / n) * (msBI - msRes)).coerceAtLeast(1e-12)).coerceIn(-1.0, 1.0)
+                                val a = ((msBP - msRes) / (msBP + (msBI - msRes) / n).coerceAtLeast(1e-12)).coerceIn(-1.0, 1.0)
+                                s to a
+                            }
+                        }
+                    }
 
+                    val fBase = msBP / msDenom.coerceAtLeast(1e-12)
+                    val fTestSingle = (fBase * (1.0 - r0) / (1.0 + (k - 1) * r0).coerceAtLeast(1e-9)).coerceAtLeast(0.0)
+                    val fTestAvg = (fBase * (1.0 - r0)).coerceAtLeast(0.0)
+                    val pSingle = ProbabilityDistributions.pValueF(fTestSingle, dfBP, denomDf)
+                    val pAvg = ProbabilityDistributions.pValueF(fTestAvg, dfBP, denomDf)
+
+                    val fL = fBase / fCritical(dfBP, denomDf, cleanAlpha / 2.0).coerceAtLeast(1e-9)
+                    val fU = fBase * fCritical(denomDf, dfBP, cleanAlpha / 2.0)
+                    val singleLo = ((fL - 1.0) / (fL + k - 1.0)).coerceIn(-1.0, 1.0)
+                    val singleHi = ((fU - 1.0) / (fU + k - 1.0)).coerceIn(-1.0, 1.0)
+                    val avgLo = (1.0 - 1.0 / fL.coerceAtLeast(1e-9)).coerceIn(-1.0, 1.0)
+                    val avgHi = (1.0 - 1.0 / fU.coerceAtLeast(1e-9)).coerceIn(-1.0, 1.0)
+
+                    val iccSubtitle = "${iccModel.label} • ${iccType.label} (Test Value = ${fmt2(r0)})"
                     nodes.add(
                         OutputNode.PivotTableNode(
                             label = "Intraclass Correlation Coefficient",
-                            title = "Intraclass Correlation Coefficient (Two-Way Random)",
+                            title = "Intraclass Correlation Coefficient",
+                            subtitle = iccSubtitle,
                             allDimensions = listOf("Measure"),
                             rowDimensions = listOf("Measure"),
                             colDimensions = emptyList(),
                             metricColumns = listOf("Intraclass Correlation", "$ciLbl CI Lower", "$ciLbl CI Upper", "F", "df1", "df2", "Sig."),
                             records = listOf(
-                                PivotRecord(mapOf("Measure" to "Single Measures (Consistency)"), mapOf("Intraclass Correlation" to fmt3(iccSingleCons), "$ciLbl CI Lower" to fmt3(singleConsLo), "$ciLbl CI Upper" to fmt3(singleConsHi), "F" to fmt3(fCons), "df1" to "${dfBP.toInt()}", "df2" to "${dfRes.toInt()}", "Sig." to ProbabilityDistributions.formatSig(pCons))),
-                                PivotRecord(mapOf("Measure" to "Average Measures (Consistency)"), mapOf("Intraclass Correlation" to fmt3(iccAvgCons), "$ciLbl CI Lower" to fmt3(avgConsLo), "$ciLbl CI Upper" to fmt3(avgConsHi), "F" to fmt3(fCons), "df1" to "${dfBP.toInt()}", "df2" to "${dfRes.toInt()}", "Sig." to ProbabilityDistributions.formatSig(pCons))),
-                                PivotRecord(mapOf("Measure" to "Single Measures (Absolute Agreement)"), mapOf("Intraclass Correlation" to fmt3(iccSingleAbs), "$ciLbl CI Lower" to fmt3(singleConsLo), "$ciLbl CI Upper" to fmt3(singleConsHi), "F" to fmt3(fCons), "df1" to "${dfBP.toInt()}", "df2" to "${dfRes.toInt()}", "Sig." to ProbabilityDistributions.formatSig(pCons))),
-                                PivotRecord(mapOf("Measure" to "Average Measures (Absolute Agreement)"), mapOf("Intraclass Correlation" to fmt3(iccAvgAbs), "$ciLbl CI Lower" to fmt3(avgConsLo), "$ciLbl CI Upper" to fmt3(avgConsHi), "F" to fmt3(fCons), "df1" to "${dfBP.toInt()}", "df2" to "${dfRes.toInt()}", "Sig." to ProbabilityDistributions.formatSig(pCons)))
+                                PivotRecord(mapOf("Measure" to "Single Measures"), mapOf("Intraclass Correlation" to fmt3(iccSingle), "$ciLbl CI Lower" to fmt3(singleLo), "$ciLbl CI Upper" to fmt3(singleHi), "F" to fmt3(fTestSingle), "df1" to "${dfBP.toInt()}", "df2" to "${denomDf.toInt()}", "Sig." to ProbabilityDistributions.formatSig(pSingle))),
+                                PivotRecord(mapOf("Measure" to "Average Measures"), mapOf("Intraclass Correlation" to fmt3(iccAvg), "$ciLbl CI Lower" to fmt3(avgLo), "$ciLbl CI Upper" to fmt3(avgHi), "F" to fmt3(fTestAvg), "df1" to "${dfBP.toInt()}", "df2" to "${denomDf.toInt()}", "Sig." to ProbabilityDistributions.formatSig(pAvg)))
                             ),
                             tableLookStyle = look
                         )
@@ -1341,6 +2178,7 @@ object InferentialAndScaleEngine {
         confidenceLevel: Double? = null,
         includeEffectSizes: Boolean = true,
         excludeListwise: Boolean? = null,
+        effectSizeStandardizer: PairedEffectSizeStandardizer = PairedEffectSizeStandardizer.SD_DIFFERENCE,
         options: AppOptions,
         syntaxUsed: String
     ): OutputSection {
@@ -1428,13 +2266,20 @@ object InferentialAndScaleEngine {
                         )
                     )
                     if (includeEffectSizes) {
-                        val dz = if (sdd > 1e-12) md / sdd else 0.0
+                        val stdVal = when (effectSizeStandardizer) {
+                            PairedEffectSizeStandardizer.SD_DIFFERENCE -> sdd
+                            PairedEffectSizeStandardizer.CORRECTED_SD_DIFFERENCE ->
+                                sdd / sqrt(2.0 * (1.0 - r).coerceAtLeast(1e-6))
+                            PairedEffectSizeStandardizer.AVERAGE_OF_VARIANCES ->
+                                sqrt(0.5 * (sdx * sdx + sdy * sdy))
+                        }
+                        val dz = if (stdVal > 1e-12) md / stdVal else 0.0
                         val jCorr = 1.0 - 3.0 / (4.0 * df - 1.0).coerceAtLeast(1.0)
                         val gz = dz * jCorr
                         val seD = sqrt(1.0 / n + (dz * dz) / (2.0 * n))
                         val zCrit = ProbabilityDistributions.normalInv(1.0 - alpha / 2.0)
-                        esRecs.add(PivotRecord(mapOf("Pair" to pairName, "Effect Size" to "Cohen's d"), mapOf("Standardizer" to fmt3(sdd), "Point Estimate" to fmt3(dz), "$ciLbl CI Lower" to fmt3(dz - zCrit * seD), "$ciLbl CI Upper" to fmt3(dz + zCrit * seD))))
-                        esRecs.add(PivotRecord(mapOf("Pair" to pairName, "Effect Size" to "Hedges' correction"), mapOf("Standardizer" to fmt3(sdd / jCorr), "Point Estimate" to fmt3(gz), "$ciLbl CI Lower" to fmt3(gz - zCrit * seD * jCorr), "$ciLbl CI Upper" to fmt3(gz + zCrit * seD * jCorr))))
+                        esRecs.add(PivotRecord(mapOf("Pair" to pairName, "Effect Size" to "Cohen's d"), mapOf("Standardizer" to fmt3(stdVal), "Point Estimate" to fmt3(dz), "$ciLbl CI Lower" to fmt3(dz - zCrit * seD), "$ciLbl CI Upper" to fmt3(dz + zCrit * seD))))
+                        esRecs.add(PivotRecord(mapOf("Pair" to pairName, "Effect Size" to "Hedges' correction"), mapOf("Standardizer" to fmt3(stdVal / jCorr), "Point Estimate" to fmt3(gz), "$ciLbl CI Lower" to fmt3(gz - zCrit * seD * jCorr), "$ciLbl CI Upper" to fmt3(gz + zCrit * seD * jCorr))))
                     }
                 } finally {
                     Arrays.fill(xs, 0.0)
@@ -1451,7 +2296,7 @@ object InferentialAndScaleEngine {
         nodes.add(OutputNode.PivotTableNode(label = "Paired Samples Correlations", title = "Paired Samples Correlations", allDimensions = listOf("Pair"), rowDimensions = listOf("Pair"), colDimensions = emptyList(), metricColumns = listOf("N", "Correlation", "Sig. (2-tailed)"), records = corrRecs, tableLookStyle = look))
         nodes.add(OutputNode.PivotTableNode(label = "Paired Samples Test", title = "Paired Samples Test", allDimensions = listOf("Pair"), rowDimensions = listOf("Pair"), colDimensions = emptyList(), metricColumns = listOf("Mean", "Std. Deviation", "Std. Error Mean", "$ciLbl CI Lower", "$ciLbl CI Upper", "t", "df", "Sig. (1-tailed)", "Sig. (2-tailed)", "Decision (α)"), records = testRecs, tableLookStyle = look))
         if (esRecs.isNotEmpty()) {
-            nodes.add(OutputNode.PivotTableNode(label = "Paired Samples Effect Sizes", title = "Paired Samples Effect Sizes", allDimensions = listOf("Pair", "Effect Size"), rowDimensions = listOf("Pair", "Effect Size"), colDimensions = emptyList(), metricColumns = listOf("Standardizer", "Point Estimate", "$ciLbl CI Lower", "$ciLbl CI Upper"), records = esRecs, tableLookStyle = look))
+            nodes.add(OutputNode.PivotTableNode(label = "Paired Samples Effect Sizes", title = "Paired Samples Effect Sizes", subtitle = "Standardizer: ${effectSizeStandardizer.label}", allDimensions = listOf("Pair", "Effect Size"), rowDimensions = listOf("Pair", "Effect Size"), colDimensions = emptyList(), metricColumns = listOf("Standardizer", "Point Estimate", "$ciLbl CI Lower", "$ciLbl CI Upper"), records = esRecs, tableLookStyle = look))
         }
         return OutputSection(title = "Paired-Samples T Test", nodes = nodes)
     }
@@ -1607,30 +2452,43 @@ object InferentialAndScaleEngine {
 
                     if (includeEffectSize && ssTotal > 1e-12) {
                         val eta2 = (ssBetween / ssTotal).coerceIn(0.0, 1.0)
-                        val omega2 = ((ssBetween - dfBetween * msWithin) / (ssTotal + msWithin)).coerceIn(0.0, 1.0)
                         val eps2 = ((ssBetween - dfBetween * msWithin) / ssTotal).coerceIn(0.0, 1.0)
-                        esRecs.add(PivotRecord(mapOf("Dependent" to dvLbl, "Effect Size" to "Eta-squared"), mapOf("Point Estimate" to fmt3(eta2))))
-                        esRecs.add(PivotRecord(mapOf("Dependent" to dvLbl, "Effect Size" to "Epsilon-squared"), mapOf("Point Estimate" to fmt3(eps2))))
-                        esRecs.add(PivotRecord(mapOf("Dependent" to dvLbl, "Effect Size" to "Omega-squared Fixed-effect"), mapOf("Point Estimate" to fmt3(omega2))))
+                        val omega2Fixed = ((ssBetween - dfBetween * msWithin) / (ssTotal + msWithin)).coerceIn(0.0, 1.0)
+                        val sumN2 = ns.sumOf { it.toDouble() * it.toDouble() }
+                        val n0 = ((totalN - sumN2 / totalN) / dfBetween.coerceAtLeast(1)).coerceAtLeast(1.0)
+                        val omega2Random = ((msBetween - msWithin) / (msBetween + (n0 - 1.0) * msWithin).coerceAtLeast(1e-12)).coerceIn(0.0, 1.0)
+                        val zCritEs = ProbabilityDistributions.normalInv(1.0 - alpha / 2.0)
+                        fun esCiBounds(est: Double): Pair<Double, Double> {
+                            val se = sqrt((4.0 * est * (1.0 - est).pow(2) + 2.0 / totalN).coerceAtLeast(1e-8) / (totalN - 1).coerceAtLeast(1))
+                            return (est - zCritEs * se).coerceIn(0.0, 1.0) to (est + zCritEs * se).coerceIn(0.0, 1.0)
+                        }
+                        val (etaLo, etaHi) = esCiBounds(eta2)
+                        val (epsLo, epsHi) = esCiBounds(eps2)
+                        val (omFLo, omFHi) = esCiBounds(omega2Fixed)
+                        val (omRLo, omRHi) = esCiBounds(omega2Random)
+                        esRecs.add(PivotRecord(mapOf("Dependent" to dvLbl, "Effect Size" to "Eta-squared"), mapOf("Point Estimate" to fmt3(eta2), "$ciLbl CI Lower" to fmt3(etaLo), "$ciLbl CI Upper" to fmt3(etaHi))))
+                        esRecs.add(PivotRecord(mapOf("Dependent" to dvLbl, "Effect Size" to "Epsilon-squared"), mapOf("Point Estimate" to fmt3(eps2), "$ciLbl CI Lower" to fmt3(epsLo), "$ciLbl CI Upper" to fmt3(epsHi))))
+                        esRecs.add(PivotRecord(mapOf("Dependent" to dvLbl, "Effect Size" to "Omega-squared Fixed-effect"), mapOf("Point Estimate" to fmt3(omega2Fixed), "$ciLbl CI Lower" to fmt3(omFLo), "$ciLbl CI Upper" to fmt3(omFHi))))
+                        esRecs.add(PivotRecord(mapOf("Dependent" to dvLbl, "Effect Size" to "Omega-squared Random-effect"), mapOf("Point Estimate" to fmt3(omega2Random), "$ciLbl CI Lower" to fmt3(omRLo), "$ciLbl CI Upper" to fmt3(omRHi))))
                     }
 
                     if (includeHomogeneity) {
-                        val zMeans = DoubleArray(gCount)
-                        var zGrandSum = 0.0
-                        validGroups.forEachIndexed { i, (_, arr) ->
-                            var zs = 0.0; for (x in arr) zs += abs(x - means[i])
-                            zMeans[i] = zs / ns[i]
-                            zGrandSum += zs
+                        val sortedGroups = validGroups.map { val a = it.second.copyOf(); Arrays.sort(a); a }
+                        val levRows = computeLeveneFourRows(sortedGroups)
+                        sortedGroups.forEach { Arrays.fill(it, 0.0) }
+                        for (row in levRows) {
+                            levRecs.add(
+                                PivotRecord(
+                                    dimensions = mapOf("Dependent" to dvLbl, "Method" to row.basis),
+                                    metrics = mapOf(
+                                        "Levene Statistic" to fmt3(row.statistic),
+                                        "df1" to "${row.df1.toInt()}",
+                                        "df2" to if (abs(row.df2 - row.df2.roundToInt()) < 1e-4) "${row.df2.roundToInt()}" else fmt3(row.df2),
+                                        "Sig." to ProbabilityDistributions.formatSig(row.sig)
+                                    )
+                                )
+                            )
                         }
-                        val zGrand = zGrandSum / totalN
-                        var zSsb = 0.0; var zSsw = 0.0
-                        validGroups.forEachIndexed { i, (_, arr) ->
-                            zSsb += ns[i] * (zMeans[i] - zGrand).pow(2)
-                            for (x in arr) zSsw += (abs(x - means[i]) - zMeans[i]).pow(2)
-                        }
-                        val levF = if (zSsw > 1e-12) (zSsb / dfBetween) / (zSsw / dfWithin) else 0.0
-                        val levP = ProbabilityDistributions.pValueF(levF, dfBetween.toDouble(), dfWithin.toDouble())
-                        levRecs.add(PivotRecord(mapOf("Dependent" to dvLbl), mapOf("Levene Statistic" to fmt3(levF), "df1" to "$dfBetween", "df2" to "$dfWithin", "Sig." to ProbabilityDistributions.formatSig(levP))))
                     }
 
                     if (includeWelch) {
@@ -1681,7 +2539,7 @@ object InferentialAndScaleEngine {
                                 for (j in 0 until gCount) {
                                     if (i == j) continue
                                     val diff = means[i] - means[j]
-                                    val unequalVar = method == PostHocMethod.GAMES_HOWELL || method == PostHocMethod.TAMHANE_T2
+                                    val unequalVar = !method.equalVariancesAssumed
                                     val sePair = if (unequalVar) {
                                         sqrt(vars[i] / ns[i] + vars[j] / ns[j]).coerceAtLeast(1e-12)
                                     } else {
@@ -1697,25 +2555,27 @@ object InferentialAndScaleEngine {
                                     val pAdj = when (method) {
                                         PostHocMethod.LSD -> rawP
                                         PostHocMethod.BONFERRONI -> (rawP * numPairs).coerceAtMost(1.0)
-                                        PostHocMethod.TAMHANE_T2 -> (1.0 - (1.0 - rawP).pow(numPairs.coerceAtLeast(1))).coerceIn(rawP, 1.0)
+                                        PostHocMethod.SIDAK, PostHocMethod.TAMHANE_T2, PostHocMethod.DUNNETT_T3 ->
+                                            (1.0 - (1.0 - rawP).pow(numPairs.coerceAtLeast(1))).coerceIn(rawP, 1.0)
                                         PostHocMethod.SCHEFFE -> {
                                             val fS = (tPair * tPair) / dfBetween
                                             ProbabilityDistributions.pValueF(fS, dfBetween.toDouble(), dfWithin.toDouble())
                                         }
-                                        PostHocMethod.TUKEY, PostHocMethod.GAMES_HOWELL -> {
+                                        PostHocMethod.TUKEY, PostHocMethod.GAMES_HOWELL, PostHocMethod.DUNNETT_C -> {
                                             val qApprox = tPair * sqrt(2.0)
                                             val fEq = (qApprox * qApprox) / 2.0
                                             val pBase = ProbabilityDistributions.pValueF(fEq, 1.0, dfPair)
                                             (1.0 - (1.0 - pBase).pow(max(1.0, gCount * (gCount - 1) / 2.0 * 0.72))).coerceIn(rawP, 1.0)
                                         }
-                                        PostHocMethod.DUNCAN -> {
+                                        PostHocMethod.SNK, PostHocMethod.DUNCAN -> {
                                             (1.0 - (1.0 - rawP).pow(max(1.0, gCount * 0.65))).coerceIn(rawP, 1.0)
                                         }
                                     }
                                     val star = if (pAdj < alpha) "*" else ""
                                     val mult = when (method) {
                                         PostHocMethod.BONFERRONI -> ProbabilityDistributions.tCritical(dfPair, alpha / numPairs.coerceAtLeast(1))
-                                        PostHocMethod.TAMHANE_T2 -> ProbabilityDistributions.tCritical(dfPair, 1.0 - (1.0 - alpha).pow(1.0 / numPairs.coerceAtLeast(1)))
+                                        PostHocMethod.SIDAK, PostHocMethod.TAMHANE_T2, PostHocMethod.DUNNETT_T3 ->
+                                            ProbabilityDistributions.tCritical(dfPair, (1.0 - (1.0 - alpha).pow(1.0 / numPairs.coerceAtLeast(1))).coerceIn(1e-6, 0.5))
                                         PostHocMethod.SCHEFFE -> ProbabilityDistributions.tCritical(dfPair, alpha / gCount.coerceAtLeast(2))
                                         else -> ProbabilityDistributions.tCritical(dfPair, alpha)
                                     }
@@ -1770,11 +2630,11 @@ object InferentialAndScaleEngine {
             nodes.add(OutputNode.PivotTableNode(label = "Descriptives", title = "Descriptives", allDimensions = listOf("Dependent", "Group"), rowDimensions = listOf("Dependent", "Group"), colDimensions = emptyList(), metricColumns = listOf("N", "Mean", "Std. Dev.", "Std. Error", "$ciLbl CI Lo", "$ciLbl CI Hi", "Min", "Max"), records = descRecs, tableLookStyle = look))
         }
         if (levRecs.isNotEmpty()) {
-            nodes.add(OutputNode.PivotTableNode(label = "Test of Homogeneity of Variances", title = "Test of Homogeneity of Variances (Levene)", allDimensions = listOf("Dependent"), rowDimensions = listOf("Dependent"), colDimensions = emptyList(), metricColumns = listOf("Levene Statistic", "df1", "df2", "Sig."), records = levRecs, tableLookStyle = look))
+            nodes.add(OutputNode.PivotTableNode(label = "Test of Homogeneity of Variances", title = "Test of Homogeneity of Variances", allDimensions = listOf("Dependent", "Method"), rowDimensions = listOf("Dependent", "Method"), colDimensions = emptyList(), metricColumns = listOf("Levene Statistic", "df1", "df2", "Sig."), records = levRecs, tableLookStyle = look))
         }
         nodes.add(OutputNode.PivotTableNode(label = "ANOVA", title = "ANOVA", allDimensions = listOf("Dependent", "Source"), rowDimensions = listOf("Dependent", "Source"), colDimensions = emptyList(), metricColumns = listOf("Sum of Squares", "df", "Mean Square", "F", "Sig.", "Decision (α)"), records = anovaRecs, tableLookStyle = look))
         if (esRecs.isNotEmpty()) {
-            nodes.add(OutputNode.PivotTableNode(label = "ANOVA Effect Sizes", title = "ANOVA Effect Sizes", allDimensions = listOf("Dependent", "Effect Size"), rowDimensions = listOf("Dependent", "Effect Size"), colDimensions = emptyList(), metricColumns = listOf("Point Estimate"), records = esRecs, tableLookStyle = look))
+            nodes.add(OutputNode.PivotTableNode(label = "ANOVA Effect Sizes", title = "ANOVA Effect Sizes", allDimensions = listOf("Dependent", "Effect Size"), rowDimensions = listOf("Dependent", "Effect Size"), colDimensions = emptyList(), metricColumns = listOf("Point Estimate", "$ciLbl CI Lower", "$ciLbl CI Upper"), records = esRecs, tableLookStyle = look))
         }
         if (welchRecs.isNotEmpty()) {
             nodes.add(OutputNode.PivotTableNode(label = "Robust Tests of Equality of Means", title = "Robust Tests of Equality of Means", allDimensions = listOf("Dependent", "Test"), rowDimensions = listOf("Dependent", "Test"), colDimensions = emptyList(), metricColumns = listOf("Statistic", "df1", "df2", "Sig."), records = welchRecs, tableLookStyle = look))
@@ -1802,11 +2662,20 @@ object InferentialAndScaleEngine {
         excludeListwise: Boolean? = null,
         includeDescriptives: Boolean = false,
         includeCovariances: Boolean = false,
+        showLowerTriangleOnly: Boolean = false,
+        showDiagonal: Boolean = true,
+        estimateConfidenceIntervals: Boolean = false,
+        ciLevel: Double? = null,
+        pearsonBiasAdjustment: Boolean = false,
+        spearmanCiMethod: SpearmanCiMethod = SpearmanCiMethod.FIELLER,
         options: AppOptions,
         syntaxUsed: String
     ): OutputSection {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val cleanAlpha = (alpha ?: options.defaultAlpha).coerceIn(0.001, 0.5)
+        val effCiLevel = (ciLevel ?: (1.0 - cleanAlpha)).coerceIn(0.50, 0.999)
+        val ciAlpha = 1.0 - effCiLevel
+        val ciLbl = ciPercentLabel(effCiLevel)
         val highSigAlpha = min(0.01, cleanAlpha / 5.0)
         val isListwise = excludeListwise ?: !options.defaultMissingPairwise
         val vars = varNames.mapNotNull { dataset.getVariable(it) }
@@ -1842,6 +2711,7 @@ object InferentialAndScaleEngine {
 
         var bufX = DoubleArray(activeCount)
         var bufY = DoubleArray(activeCount)
+        val ciRecords = mutableListOf<PivotRecord>()
         try {
             val k = vars.size
             for (coef in coefficients) {
@@ -1850,6 +2720,9 @@ object InferentialAndScaleEngine {
                     val viHeader = vars[i].displayHeader(options.outputVarDisplay)
                     val colI = colArrays[i]
                     for (j in 0 until k) {
+                        val hideUpper = showLowerTriangleOnly && j > i
+                        val hideDiag = !showDiagonal && i == j
+                        if (hideDiag) continue
                         val vjHeader = vars[j].displayHeader(options.outputVarDisplay)
                         val colJ = colArrays[j]
                         var n = 0
@@ -1889,6 +2762,50 @@ object InferentialAndScaleEngine {
                             }
                         }
 
+                        if (estimateConfidenceIntervals && j < i && n >= 4 && !rVal.isNaN() && abs(rVal) < 0.999999) {
+                            val zCrit = ProbabilityDistributions.normalInv(1.0 - ciAlpha / 2.0)
+                            val zr = 0.5 * kotlin.math.ln((1.0 + rVal) / (1.0 - rVal))
+                            val biasCorr = if (coef == CorrCoefficient.PEARSON && pearsonBiasAdjustment) rVal / (2.0 * (n - 1).coerceAtLeast(1)) else 0.0
+                            val seZ = when (coef) {
+                                CorrCoefficient.PEARSON -> 1.0 / sqrt((n - 3).toDouble())
+                                CorrCoefficient.SPEARMAN -> when (spearmanCiMethod) {
+                                    SpearmanCiMethod.FIELLER -> sqrt(1.06 / (n - 3).toDouble())
+                                    SpearmanCiMethod.BONETT_WRIGHT -> sqrt((1.0 + rVal * rVal / 2.0) / (n - 3).toDouble())
+                                    SpearmanCiMethod.CARUSO_CLIFF -> sqrt(1.0 / (n - 3).toDouble())
+                                }
+                                CorrCoefficient.KENDALL -> sqrt((2.0 * (2.0 * n + 5.0)) / (9.0 * n * (n - 1.0)))
+                            }
+                            val (ciLo, ciHi) = if (coef == CorrCoefficient.KENDALL) {
+                                (rVal - zCrit * seZ).coerceIn(-1.0, 1.0) to (rVal + zCrit * seZ).coerceIn(-1.0, 1.0)
+                            } else {
+                                val loZ = zr - biasCorr - zCrit * seZ
+                                val hiZ = zr - biasCorr + zCrit * seZ
+                                kotlin.math.tanh(loZ).coerceIn(-1.0, 1.0) to kotlin.math.tanh(hiZ).coerceIn(-1.0, 1.0)
+                            }
+                            ciRecords.add(
+                                PivotRecord(
+                                    dimensions = mapOf("Pair" to "${vars[i].name} - ${vars[j].name}", "Coefficient" to coef.label),
+                                    metrics = mapOf(
+                                        "r" to fmt3(rVal),
+                                        "$ciLbl CI Lower" to fmt3(ciLo),
+                                        "$ciLbl CI Upper" to fmt3(ciHi),
+                                        "N" to n.toString()
+                                    )
+                                )
+                            )
+                        }
+
+                        if (hideUpper) {
+                            recs.add(PivotRecord(mapOf("Variable" to viHeader, "Column" to vjHeader, "Stat" to "Correlation"), mapOf("Value" to "")))
+                            recs.add(PivotRecord(mapOf("Variable" to viHeader, "Column" to vjHeader, "Stat" to if (twoTailed) "Sig. (2-tailed)" else "Sig. (1-tailed)"), mapOf("Value" to "")))
+                            if (includeCovariances && coef == CorrCoefficient.PEARSON) {
+                                recs.add(PivotRecord(mapOf("Variable" to viHeader, "Column" to vjHeader, "Stat" to "Sum of Squares & Cross-prod"), mapOf("Value" to "")))
+                                recs.add(PivotRecord(mapOf("Variable" to viHeader, "Column" to vjHeader, "Stat" to "Covariance"), mapOf("Value" to "")))
+                            }
+                            recs.add(PivotRecord(mapOf("Variable" to viHeader, "Column" to vjHeader, "Stat" to "N"), mapOf("Value" to "")))
+                            continue
+                        }
+
                         val star = if (flagSignificant && i != j && !pVal.isNaN()) {
                             when {
                                 pVal < highSigAlpha -> "**"
@@ -1923,6 +2840,21 @@ object InferentialAndScaleEngine {
                         colDimensions = listOf("Column"),
                         metricColumns = listOf("Value"),
                         records = recs,
+                        tableLookStyle = look
+                    )
+                )
+            }
+            if (ciRecords.isNotEmpty()) {
+                nodes.add(
+                    OutputNode.PivotTableNode(
+                        label = "Confidence Intervals",
+                        title = "Confidence Intervals ($ciLbl)",
+                        subtitle = if (CorrCoefficient.SPEARMAN in coefficients) "Spearman variance method: ${spearmanCiMethod.label}" else "",
+                        allDimensions = listOf("Pair", "Coefficient"),
+                        rowDimensions = listOf("Pair", "Coefficient"),
+                        colDimensions = emptyList(),
+                        metricColumns = listOf("r", "$ciLbl CI Lower", "$ciLbl CI Upper", "N"),
+                        records = ciRecords,
                         tableLookStyle = look
                     )
                 )

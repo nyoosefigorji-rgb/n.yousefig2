@@ -484,6 +484,7 @@ fun SpssMenuAndToolbar(
                                 HorizontalDivider()
                                 MenuEntry(s.transformReplaceMissing, Icons.Default.Healing) { openMenu = null; onOpenDialog(ActiveDialog.ReplaceMissing) }
                                 MenuEntry(s.transformVisualBinning, Icons.Default.BarChart) { openMenu = null; onOpenDialog(ActiveDialog.VisualBinning) }
+                                MenuEntry(s.transformCreateDummyVariables, Icons.Default.Add, tag = "menu_transform_dummy") { openMenu = null; onOpenDialog(ActiveDialog.CreateDummyVariables) }
                                 MenuEntry(s.transformDateTimeWizard, Icons.Default.DateRange) { openMenu = null; onOpenDialog(ActiveDialog.DateTimeWizard) }
                                 MenuEntry(s.transformRng, Icons.Default.Settings, tag = "menu_transform_rng") { openMenu = null; onOpenDialog(ActiveDialog.RngSettings) }
                             }
@@ -626,15 +627,6 @@ fun SpssMenuAndToolbar(
 
                                 // 13. ROC Curve...
                                 MenuEntry(s.analyzeRocCurve, Icons.Default.ShowChart, tag = "menu_analyze_roc") { launchAnalyze(ActiveDialog.RocCurve) }
-
-                                HorizontalDivider()
-                                MenuEntry(
-                                    title = s.analyzeResearchWorkflowWizard,
-                                    icon = Icons.Default.AutoFixHigh,
-                                    tag = "menu_analyze_research_wizard"
-                                ) {
-                                    launchAnalyze(ActiveDialog.ResearchWorkflowWizard)
-                                }
                             }
 
                             TopMenuCategory.GRAPHS -> {

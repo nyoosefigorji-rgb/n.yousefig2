@@ -84,6 +84,7 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.engine.ExtendedDataTransformEngine
 import com.example.engine.MemoryResourceGuard
 import com.example.engine.PivotTableBuilder
 import com.example.export.ExportFormat
@@ -103,6 +104,7 @@ import com.example.ui.dialogs.AutocorrelationsDialog
 import com.example.ui.dialogs.BinaryLogisticDialog
 import com.example.ui.dialogs.CountValuesWithinCasesDialog
 import com.example.ui.dialogs.CoxRegressionDialog
+import com.example.ui.dialogs.CreateDummyVariablesDialog
 import com.example.ui.dialogs.CurveEstimationDialog
 import com.example.ui.dialogs.DistancesDialog
 import com.example.ui.dialogs.HierarchicalClusterDialog
@@ -167,7 +169,6 @@ import com.example.ui.dialogs.RecodeVariablesDialog
 import com.example.ui.dialogs.ReliabilityDialog
 import com.example.ui.dialogs.RepeatedMeasuresDialog
 import com.example.ui.dialogs.ReplaceMissingValuesDialog
-import com.example.ui.dialogs.ResearchWorkflowDialog
 import com.example.ui.dialogs.SampleFilesDialog
 import com.example.ui.dialogs.SampleSizeCalculatorDialog
 import com.example.ui.dialogs.SaveDataAsDialog
@@ -650,6 +651,14 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
+                ActiveDialog.CreateDummyVariables -> CreateDummyVariablesDialog(
+                    dataset = state.dataset,
+                    onDismiss = { viewModel.closeDialog() },
+                    onRun = { vars, root, refMode, refVal ->
+                        viewModel.runCreateDummyVariables(vars, root, refMode, refVal)
+                    },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
+                )
                 ActiveDialog.DateTimeWizard -> DateTimeWizardDialog(
                     dataset = state.dataset,
                     onDismiss = { viewModel.closeDialog() },
@@ -785,14 +794,6 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     onDismiss = { viewModel.closeDialog() },
                     onSaveAs = { viewModel.openDialog(ActiveDialog.SaveDataAs) }
                 )
-                ActiveDialog.ResearchWorkflowWizard -> ResearchWorkflowDialog(
-                    dataset = state.dataset,
-                    outputSections = state.outputSections,
-                    onDismiss = { viewModel.closeDialog() },
-                    onGenerateReport = { secIds, attachments ->
-                        viewModel.runResearchWorkflowSynthesis(context, secIds, attachments)
-                    }
-                )
                 is ActiveDialog.VariableInfo -> VariableInfoDialog(
                     dataset = state.dataset,
                     initialVarName = dlg.variableName,
@@ -903,9 +904,7 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { deps, fac, d, n, s, p, ci, mEst, out ->
-                        viewModel.runExplore(deps, fac, d, n, s, p, ci, mEst, out)
-                    },
+                    onRun = { config -> viewModel.runExplore(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.ProbabilityPlots -> ProbabilityPlotsDialog(
@@ -934,7 +933,9 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { pairs, ci, es, lw -> viewModel.runPairedSamplesTTest(pairs, ci, es, lw) },
+                    onRun = { pairs, ci, es, lw, std ->
+                        viewModel.runPairedSamplesTTest(pairs, ci, es, lw, std)
+                    },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.OneWayAnova -> OneWayAnovaDialog(
@@ -986,9 +987,7 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { vars, coefs, twoTail, flag, alp, lw, desc, cov ->
-                        viewModel.runBivariateCorrelation(vars, coefs, twoTail, flag, alp, lw, desc, cov)
-                    },
+                    onRun = { config -> viewModel.runBivariateCorrelation(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.PartialCorr -> PartialCorrDialog(
@@ -1004,11 +1003,7 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { dv, blks, meth, vif, dw, r2c, ci, pin, pout, cil, cst, desc, part, rplt, out, miss, saveCfg ->
-                        viewModel.runLinearRegression(
-                            dv, blks, meth, vif, dw, r2c, ci, pin, pout, cil, cst, desc, part, rplt, out, miss, saveCfg
-                        )
-                    },
+                    onRun = { config -> viewModel.runLinearRegression(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.BinaryLogistic -> BinaryLogisticDialog(
@@ -1060,18 +1055,14 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                 ActiveDialog.FactorAnalysis -> FactorAnalysisDialog(
                     dataset = state.dataset,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { vars, fix, rot, sup, sort, scree, desc, kmo, eig, saveF ->
-                        viewModel.runFactorAnalysis(vars, fix, rot, sup, sort, scree, desc, kmo, eig, saveF)
-                    },
+                    onRun = { config -> viewModel.runFactorAnalysis(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.ReliabilityAnalysis -> ReliabilityDialog(
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { items, mdl, sid, iic, sum, alp, icc, anov ->
-                        viewModel.runReliabilityAnalysis(items, mdl, sid, iic, sum, alp, icc, anov)
-                    },
+                    onRun = { config -> viewModel.runReliabilityAnalysis(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.NpChiSquare -> NonparamChiSquareDialog(
@@ -1167,7 +1158,9 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                 ActiveDialog.ReplaceMissing -> ReplaceMissingValuesDialog(
                     dataset = state.dataset,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { vars, meth, span, crt -> viewModel.runReplaceMissing(vars, meth, span, crt) },
+                    onRun = { vars, meth, span, crt, customPref ->
+                        viewModel.runReplaceMissing(vars, meth, span, crt, customPref)
+                    },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.DuplicateCases -> DuplicateCasesDialog(

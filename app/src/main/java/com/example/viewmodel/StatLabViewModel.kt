@@ -45,6 +45,7 @@ import com.example.engine.MissingReplaceMethod
 import com.example.engine.MultivariateAndRegressionEngine
 import com.example.engine.NonlinearPreset
 import com.example.engine.NonparametricAndSurvivalEngine
+import com.example.engine.PairedEffectSizeStandardizer
 import com.example.engine.PivotTableBuilder
 import com.example.engine.PostHocMethod
 import com.example.engine.PowerTestType
@@ -55,8 +56,6 @@ import com.example.engine.RankTieMode
 import com.example.engine.RecodeRule
 import com.example.engine.RegressionMethod
 import com.example.engine.ReliabilityModel
-import com.example.engine.ReportFileExtractor
-import com.example.engine.ResearchWorkflowEngine
 import com.example.engine.RestructureMode
 import com.example.engine.SpssRandomState
 import com.example.engine.StatisticsEngine
@@ -65,11 +64,15 @@ import com.example.engine.SyntaxEngine
 import com.example.engine.TwoStepCriterion
 import com.example.engine.TwoStepDistance
 import com.example.engine.VariableSortCriterion
+import com.example.ui.dialogs.BivariateCorrUiConfig
+import com.example.ui.dialogs.ExploreUiConfig
+import com.example.ui.dialogs.FactorAnalysisUiConfig
+import com.example.ui.dialogs.LinearRegressionUiConfig
+import com.example.ui.dialogs.ReliabilityUiConfig
 import com.example.export.ExportFormat
 import com.example.export.ExportOptions
 import com.example.export.ExportScope
 import com.example.export.OutputExporter
-import com.example.ui.dialogs.ExternalWizardAttachment
 import com.example.i18n.stringsFor
 import com.example.model.AppLanguage
 import com.example.model.AppOptions
@@ -99,6 +102,7 @@ import com.example.model.TableLookStyle
 import com.example.model.VariableDef
 import com.example.model.VariableType
 import com.example.model.WorkspaceWindow
+import com.example.model.formatCleanDecimal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -133,7 +137,6 @@ sealed interface ActiveDialog {
         val sourceUriString: String? = null
     ) : ActiveDialog
     data object DatasetPathInfo : ActiveDialog
-    data object ResearchWorkflowWizard : ActiveDialog
     data object LegalAgreementReview : ActiveDialog
     data object DatabaseWizard : ActiveDialog
     data object Frequencies : ActiveDialog
@@ -202,6 +205,7 @@ sealed interface ActiveDialog {
     data object RankCases : ActiveDialog
     data object ReplaceMissing : ActiveDialog
     data object VisualBinning : ActiveDialog
+    data object CreateDummyVariables : ActiveDialog
     data object DateTimeWizard : ActiveDialog
     data object RngSettings : ActiveDialog
     data object SampleSizeCalc : ActiveDialog
@@ -773,6 +777,7 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
             ActiveDialog.RankCases -> DialogProcedure.RANK_CASES
             ActiveDialog.ReplaceMissing -> DialogProcedure.REPLACE_MISSING
             ActiveDialog.VisualBinning -> DialogProcedure.VISUAL_BINNING
+            ActiveDialog.CreateDummyVariables -> DialogProcedure.CREATE_DUMMY_VARIABLES
             ActiveDialog.DateTimeWizard -> DialogProcedure.DATE_TIME_WIZARD
             ActiveDialog.RngSettings -> DialogProcedure.RNG_SETTINGS
             ActiveDialog.SampleSizeCalc -> DialogProcedure.SAMPLE_SIZE_CALC
@@ -856,10 +861,10 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
             DialogProcedure.RANK_CASES -> ActiveDialog.RankCases
             DialogProcedure.REPLACE_MISSING -> ActiveDialog.ReplaceMissing
             DialogProcedure.VISUAL_BINNING -> ActiveDialog.VisualBinning
+            DialogProcedure.CREATE_DUMMY_VARIABLES -> ActiveDialog.CreateDummyVariables
             DialogProcedure.DATE_TIME_WIZARD -> ActiveDialog.DateTimeWizard
             DialogProcedure.RNG_SETTINGS -> ActiveDialog.RngSettings
             DialogProcedure.SAMPLE_SIZE_CALC -> ActiveDialog.SampleSizeCalc
-            DialogProcedure.RESEARCH_WORKFLOW_WIZARD -> ActiveDialog.ResearchWorkflowWizard
         }
         openDialog(dlg)
     }
@@ -1927,6 +1932,15 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         if (statsConfig.customPercentiles.isNotEmpty()) {
             append("\n  /PERCENTILES=${statsConfig.customPercentiles.joinToString(" ")}")
         }
+        statsConfig.cutPointsEqualGroups?.let { k ->
+            if (k >= 2) append("\n  /NTILES=$k")
+        }
+        if (statsConfig.valuesAreGroupMidpoints) {
+            append("\n  /GROUPED=${varNames.joinToString(" ")}")
+        }
+        if (statsConfig.createApaStyleTables) {
+            append("\n  /STYLE=APA")
+        }
         when (chartConfig.type) {
             com.example.engine.FrequenciesChartType.BAR -> append("\n  /BARCHART ${if (chartConfig.usePercentages) "PERCENT" else "FREQ"}")
             com.example.engine.FrequenciesChartType.PIE -> append("\n  /PIECHART ${if (chartConfig.usePercentages) "PERCENT" else "FREQ"}")
@@ -2011,8 +2025,12 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
             if (cells.includeChiSquare) add("CHISQ")
             if (cells.includePhiCramer) add("PHI")
             if (cells.includeContingency) add("CC")
+            if (cells.includeLambda) add("LAMBDA")
+            if (cells.includeUncertaintyCoeff) add("UC")
             if (cells.includeKappa) add("KAPPA")
             if (cells.includeRisk) add("RISK")
+            if (cells.includeMcNemar) add("MCNEMAR")
+            if (cells.includeCochranMantelHaenszel) add("CMH")
             if (cells.includeGamma) add("GAMMA")
             if (cells.includeSomersD) add("SOMERSD")
             if (cells.includeKendallTauB) add("BTAU")
@@ -2021,8 +2039,12 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
             if (cells.includeEta) add("ETA")
         }
         return buildString {
-            append("CROSSTABS\n  /TABLES=$tbl\n  /FORMAT=AVALUE TABLES\n  /CELLS=${cellTokens.joinToString(" ")}")
+            val fmt = if (cells.suppressTables) "AVALUE NOTABLES" else "AVALUE TABLES"
+            append("CROSSTABS\n  /TABLES=$tbl\n  /FORMAT=$fmt\n  /CELLS=${cellTokens.joinToString(" ")}")
             if (statTokens.isNotEmpty()) append("\n  /STATISTICS=${statTokens.joinToString(" ")}")
+            if (cells.displayClusteredBarCharts) append("\n  /BARCHART")
+            cells.hideSmallCountsLessThan?.let { if (it > 0) append("\n  /HIDESMALL=$it") }
+            if (cells.createApaStyleTable) append("\n  /STYLE=APA")
             append(".")
         }
     }
@@ -2330,34 +2352,58 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runExplore(
-        depVars: List<String>,
-        factorVar: String?,
-        incDesc: Boolean,
-        incNorm: Boolean,
-        incStem: Boolean,
-        incPlots: Boolean,
-        confidenceLevel: Double? = null,
-        includeMEstimators: Boolean = false,
-        includeOutliers: Boolean = false
-    ) {
+    fun runExplore(config: ExploreUiConfig) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Running Explore...") {
-            val by = if (factorVar != null) " BY $factorVar" else ""
-            val ciPct = ((confidenceLevel ?: (1.0 - opts.defaultAlpha)) * 100.0)
-            val syn = "EXAMINE VARIABLES=${depVars.joinToString(" ")}$by\n  /CINTERVAL ${String.format(java.util.Locale.US, "%.1f", ciPct)}."
+            val by = if (config.factorVar != null) " BY ${config.factorVar}" else ""
+            val idClause = if (config.labelCasesVar != null) "\n  /ID=${config.labelCasesVar}" else ""
+            val plotTokens = buildList {
+                when (config.boxplotMode) {
+                    com.example.engine.ExploreBoxplotMode.FACTOR_TOGETHER -> add("BOXPLOT")
+                    com.example.engine.ExploreBoxplotMode.DEPENDENTS_TOGETHER -> add("BOXPLOT")
+                    com.example.engine.ExploreBoxplotMode.NONE -> {}
+                }
+                if (config.includeStemAndLeaf) add("STEMLEAF")
+                if (config.includeHistogram) add("HISTOGRAM")
+                if (config.includeNormality) add("NPPLOT")
+                when (config.spreadLevelMode) {
+                    com.example.engine.ExploreSpreadLevelMode.POWER_ESTIMATION -> add("SPREADLEVEL")
+                    com.example.engine.ExploreSpreadLevelMode.TRANSFORMED -> add("SPREADLEVEL(${config.spreadTransform.syntaxKeyword})")
+                    com.example.engine.ExploreSpreadLevelMode.UNTRANSFORMED -> add("SPREADLEVEL(1)")
+                    com.example.engine.ExploreSpreadLevelMode.NONE -> {}
+                }
+            }
+            val statTokens = buildList {
+                if (config.includeDescriptives) add("DESCRIPTIVES")
+                if (config.includeMEstimators) add("MESTIMATORS")
+                if (config.includeOutliers) add("EXTREME")
+                if (config.includePercentiles) add("PERCENTILES")
+            }
+            val syn = buildString {
+                append("EXAMINE VARIABLES=${config.depVars.joinToString(" ")}$by$idClause")
+                append("\n  /PLOT ${if (plotTokens.isEmpty()) "NONE" else plotTokens.joinToString(" ")}")
+                if (statTokens.isNotEmpty()) append("\n  /STATISTICS ${statTokens.joinToString(" ")}")
+                append("\n  /CINTERVAL ${formatCleanDecimal(config.confidenceLevel * 100.0, 1)}.")
+            }
             val sec = runInterruptible(computeDispatcher) {
                 InferentialAndScaleEngine.runExplore(
                     dataset = ds,
-                    depVarNames = depVars,
-                    factorVarName = factorVar,
-                    includeDescriptives = incDesc,
-                    includeNormality = incNorm,
-                    includeStemAndLeaf = incStem,
-                    includePlots = incPlots,
-                    confidenceLevel = confidenceLevel,
-                    includeMEstimators = includeMEstimators,
-                    includeOutliers = includeOutliers,
+                    depVarNames = config.depVars,
+                    factorVarName = config.factorVar,
+                    includeDescriptives = config.includeDescriptives,
+                    includeNormality = config.includeNormality,
+                    includeStemAndLeaf = config.includeStemAndLeaf,
+                    includePlots = config.displayMode != com.example.engine.ExploreDisplayMode.STATISTICS,
+                    confidenceLevel = config.confidenceLevel,
+                    includeMEstimators = config.includeMEstimators,
+                    includeOutliers = config.includeOutliers,
+                    labelCasesVar = config.labelCasesVar,
+                    displayMode = config.displayMode,
+                    includePercentiles = config.includePercentiles,
+                    boxplotMode = config.boxplotMode,
+                    includeHistogram = config.includeHistogram,
+                    spreadLevelMode = config.spreadLevelMode,
+                    spreadTransform = config.spreadTransform,
                     options = opts,
                     syntaxUsed = syn
                 )
@@ -2440,11 +2486,13 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         pairs: List<Pair<String, String>>,
         confidenceLevel: Double? = null,
         includeEffectSizes: Boolean = true,
-        excludeListwise: Boolean? = null
+        excludeListwise: Boolean? = null,
+        effectSizeStandardizer: PairedEffectSizeStandardizer = PairedEffectSizeStandardizer.SD_DIFFERENCE
     ) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Running Paired-Samples T Test...") {
-            val syn = "T-TEST PAIRS=${pairs.joinToString(" ") { it.first }} WITH ${pairs.joinToString(" ") { it.second }} (PAIRED)."
+            val esClause = if (includeEffectSizes) "\n  /ES DISPLAY(TRUE) STANDARDIZER(${effectSizeStandardizer.name})" else ""
+            val syn = "T-TEST PAIRS=${pairs.joinToString(" ") { it.first }} WITH ${pairs.joinToString(" ") { it.second }} (PAIRED)$esClause."
             val sec = runInterruptible(computeDispatcher) {
                 InferentialAndScaleEngine.runPairedSamplesTTest(
                     dataset = ds,
@@ -2452,6 +2500,7 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
                     confidenceLevel = confidenceLevel,
                     includeEffectSizes = includeEffectSizes,
                     excludeListwise = excludeListwise,
+                    effectSizeStandardizer = effectSizeStandardizer,
                     options = opts,
                     syntaxUsed = syn
                 )
@@ -2636,30 +2685,35 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runBivariateCorrelation(
-        vars: List<String>,
-        coefs: Set<CorrCoefficient>,
-        twoTailed: Boolean,
-        flagSig: Boolean,
-        alpha: Double? = null,
-        excludeListwise: Boolean? = null,
-        includeDescriptives: Boolean = false,
-        includeCovariances: Boolean = false
-    ) {
+    fun runBivariateCorrelation(config: BivariateCorrUiConfig) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Computing Correlations...") {
-            val syn = "CORRELATIONS /VARIABLES=${vars.joinToString(" ")}."
+            val coefToks = config.coefficients.joinToString(" ") { it.name }
+            val syn = buildString {
+                append("CORRELATIONS /VARIABLES=${config.vars.joinToString(" ")}")
+                if (coefToks.isNotBlank()) append("\n  /PRINT=${if (config.twoTailed) "TWOTAIL" else "ONETAIL"} ${if (config.flagSignificant) "SIG" else "NOSIG"} $coefToks")
+                if (config.showLowerTriangleOnly) append(" LOWER")
+                if (!config.showDiagonal) append(" NODIAG")
+                if (config.estimateConfidenceIntervals) append("\n  /CI CILEVEL(${formatCleanDecimal(config.ciLevel * 100.0, 1)})")
+                append(".")
+            }
             val sec = runInterruptible(computeDispatcher) {
                 InferentialAndScaleEngine.runBivariateCorrelation(
                     dataset = ds,
-                    varNames = vars,
-                    coefficients = coefs,
-                    twoTailed = twoTailed,
-                    flagSignificant = flagSig,
-                    alpha = alpha,
-                    excludeListwise = excludeListwise,
-                    includeDescriptives = includeDescriptives,
-                    includeCovariances = includeCovariances,
+                    varNames = config.vars,
+                    coefficients = config.coefficients,
+                    twoTailed = config.twoTailed,
+                    flagSignificant = config.flagSignificant,
+                    alpha = config.alpha,
+                    excludeListwise = config.excludeListwise,
+                    includeDescriptives = config.includeDescriptives,
+                    includeCovariances = config.includeCovariances,
+                    showLowerTriangleOnly = config.showLowerTriangleOnly,
+                    showDiagonal = config.showDiagonal,
+                    estimateConfidenceIntervals = config.estimateConfidenceIntervals,
+                    ciLevel = config.ciLevel,
+                    pearsonBiasAdjustment = config.pearsonBiasAdjustment,
+                    spearmanCiMethod = config.spearmanCiMethod,
                     options = opts,
                     syntaxUsed = syn
                 )
@@ -2696,60 +2750,83 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runLinearRegression(
-        depVar: String,
-        blocks: List<List<String>>,
-        method: RegressionMethod,
-        vif: Boolean,
-        dw: Boolean,
-        r2Change: Boolean,
-        ci: Boolean,
-        entryAlpha: Double = 0.05,
-        removalAlpha: Double = 0.10,
-        confidenceLevel: Double? = null,
-        includeConstant: Boolean = true,
-        includeDescriptives: Boolean = false,
-        includePartPartial: Boolean = false,
-        includeResidualPlots: Boolean = false,
-        includeCasewiseOutliers: Boolean = false,
-        missingMode: String? = null,
-        saveConfig: LinearRegressionSaveConfig = LinearRegressionSaveConfig()
-    ) {
+    fun runLinearRegression(config: LinearRegressionUiConfig) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Fitting Linear Regression...") {
+            val sc = config.saveConfig
             val saveTokens = buildList {
-                if (saveConfig.saveUnstdPred) add("PRED")
-                if (saveConfig.saveStdPred) add("ZPRED")
-                if (saveConfig.saveUnstdResid) add("RESID")
-                if (saveConfig.saveStdResid) add("ZRESID")
-                if (saveConfig.saveCooks) add("COOK")
-                if (saveConfig.saveLeverage) add("LEVER")
+                if (sc.saveUnstdPred) add("PRED")
+                if (sc.saveStdPred) add("ZPRED")
+                if (sc.saveAdjPred) add("ADJPRED")
+                if (sc.saveSeMeanPred) add("SEPRED")
+                if (sc.saveUnstdResid) add("RESID")
+                if (sc.saveStdResid) add("ZRESID")
+                if (sc.saveStudentizedResid) add("SRESID")
+                if (sc.saveDeletedResid) add("DRESID")
+                if (sc.saveStudDeletedResid) add("SDRESID")
+                if (sc.saveMahalanobis) add("MAHAL")
+                if (sc.saveCooks) add("COOK")
+                if (sc.saveLeverage) add("LEVER")
+                if (sc.saveDfBeta) add("DFBETA")
+                if (sc.saveSdfBeta) add("SDBETA")
+                if (sc.saveDfFit) add("DFFIT")
+                if (sc.saveSdfFit) add("SDFIT")
+            }
+            val statTokens = buildList {
+                if (config.includeEstimates) add("COEFF")
+                if (config.ci) add("CI(${formatCleanDecimal(config.confidenceLevel * 100.0, 1)})")
+                if (config.includeCovarianceMatrix) add("BCOV")
+                if (config.includeModelFit) add("R")
+                add("ANOVA")
+                if (config.r2Change) add("CHANGE")
+                if (config.includePartPartial) add("ZPP")
+                if (config.vif) add("TOL")
+                if (config.includeCollinearityDiagnostics) add("COLLIN")
             }
             val syn = buildString {
-                append("REGRESSION /DEPENDENT $depVar /METHOD=${method.name} ${blocks.flatten().joinToString(" ")}")
+                append("REGRESSION")
+                if (config.includeDescriptives) append("\n  /DESCRIPTIVES MEAN STDDEV CORR SIG N")
+                append("\n  /MISSING ${config.missingMode}")
+                append("\n  /STATISTICS ${statTokens.joinToString(" ")}")
+                append("\n  /CRITERIA=PIN(${config.entryAlpha}) POUT(${config.removalAlpha})")
+                if (!config.includeConstant) append("\n  /NOORIGIN")
+                append("\n  /DEPENDENT ${config.depVar}")
+                config.blocks.filter { it.isNotEmpty() }.forEach { blk ->
+                    append("\n  /METHOD=${config.method.name} ${blk.joinToString(" ")}")
+                }
+                if (config.dw || config.includeCasewiseOutliers) append("\n  /RESIDUALS=${if (config.dw) "DURBIN " else ""}${if (config.includeHistPlot) "HISTOGRAM(ZRESID) " else ""}${if (config.includeNormalPpPlot) "NORMPROB(ZRESID)" else ""}".trim())
+                if (config.includeScatterZresidZpred) append("\n  /SCATTERPLOT=(*ZRESID ,*ZPRED)")
                 if (saveTokens.isNotEmpty()) append("\n  /SAVE ${saveTokens.joinToString(" ")}")
                 append(".")
             }
             val res = runInterruptible(computeDispatcher) {
                 MultivariateAndRegressionEngine.runLinearRegressionWithSave(
                     dataset = ds,
-                    depVarName = depVar,
-                    blocks = blocks,
-                    method = method,
-                    includeCollinearity = vif,
-                    includeDurbinWatson = dw,
-                    includeR2Change = r2Change,
-                    includeConfidenceIntervals = ci,
-                    entryAlpha = entryAlpha,
-                    removalAlpha = removalAlpha,
-                    confidenceLevel = confidenceLevel,
-                    includeConstant = includeConstant,
-                    includeDescriptives = includeDescriptives,
-                    includePartPartial = includePartPartial,
-                    includeResidualPlots = includeResidualPlots,
-                    includeCasewiseOutliers = includeCasewiseOutliers,
-                    missingMode = missingMode,
-                    saveConfig = saveConfig,
+                    depVarName = config.depVar,
+                    blocks = config.blocks,
+                    method = config.method,
+                    includeCollinearity = config.vif,
+                    includeDurbinWatson = config.dw,
+                    includeR2Change = config.r2Change,
+                    includeConfidenceIntervals = config.ci,
+                    entryAlpha = config.entryAlpha,
+                    removalAlpha = config.removalAlpha,
+                    confidenceLevel = config.confidenceLevel,
+                    includeConstant = config.includeConstant,
+                    includeDescriptives = config.includeDescriptives,
+                    includePartPartial = config.includePartPartial,
+                    includeResidualPlots = config.includeScatterZresidZpred || config.includeHistPlot || config.includeNormalPpPlot,
+                    includeCasewiseOutliers = config.includeCasewiseOutliers,
+                    missingMode = config.missingMode,
+                    saveConfig = config.saveConfig,
+                    caseLabelsVar = config.caseLabelsVar,
+                    includeModelFit = config.includeModelFit,
+                    includeEstimates = config.includeEstimates,
+                    includeCovarianceMatrix = config.includeCovarianceMatrix,
+                    includeCollinearityDiagnostics = config.includeCollinearityDiagnostics,
+                    includeScatterZresidZpred = config.includeScatterZresidZpred,
+                    includeHistPlot = config.includeHistPlot,
+                    includeNormalPpPlot = config.includeNormalPpPlot,
                     options = opts,
                     syntaxUsed = syn
                 )
@@ -2913,34 +2990,85 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runFactorAnalysis(
-        vars: List<String>,
-        fixedFactors: Int?,
-        rotation: FactorRotation,
-        suppressBelow: Double,
-        sortBySize: Boolean,
-        screePlot: Boolean,
-        includeDescriptives: Boolean = false,
-        includeKmoBartlett: Boolean = true,
-        eigenCutoff: Double = 1.0,
-        saveFactorScores: Boolean = false
-    ) {
+    fun runFactorAnalysis(config: FactorAnalysisUiConfig) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Running Factor Analysis...") {
-            val syn = "FACTOR /VARIABLES ${vars.joinToString(" ")} /ROTATION ${rotation.name}."
+            val printTokens = buildList {
+                if (config.includeDescriptives) add("UNIVARIATE")
+                add("INITIAL")
+                if (config.includeCorrCoefficients) add("CORRELATION")
+                if (config.includeCorrSigLevels) add("SIG")
+                if (config.includeDeterminant) add("DET")
+                if (config.includeKmoBartlett) add("KMO")
+                if (config.includeInverse) add("INV")
+                if (config.includeReproduced) add("REPR")
+                if (config.includeAntiImage) add("AIC")
+                if (config.includeUnrotatedSolution) add("EXTRACTION")
+                if (config.rotation != FactorRotation.NONE) add("ROTATION")
+                if (config.displayFactorScoreMatrix) add("FSCORE")
+            }
+            val syn = buildString {
+                append("FACTOR /VARIABLES ${config.vars.joinToString(" ")}")
+                if (!config.selectionVar.isNullOrBlank() && !config.selectionValue.isNullOrBlank()) {
+                    append("\n  /SELECT=${config.selectionVar}(${config.selectionValue})")
+                }
+                append("\n  /MISSING ${config.missingMode.syntaxKeyword}")
+                append("\n  /ANALYSIS ${config.vars.joinToString(" ")}")
+                append("\n  /PRINT ${printTokens.joinToString(" ")}")
+                val crit = config.fixedFactors?.let { "FACTORS($it)" } ?: "MINEIGEN(${config.eigenCutoff})"
+                append("\n  /CRITERIA $crit ITERATE(${config.maxExtractionIterations})")
+                append("\n  /EXTRACTION ${config.extractionMethod.syntaxKeyword}")
+                if (config.analyzeMatrix == com.example.engine.FactorAnalyzeMatrix.COVARIANCE) append("\n  /METHOD=COVARIANCE")
+                val rotTok = when (config.rotation) {
+                    FactorRotation.NONE -> "NOROTATE"
+                    FactorRotation.OBLIMIN -> "OBLIMIN(${config.obliminDelta})"
+                    FactorRotation.PROMAX -> "PROMAX(${config.promaxKappa})"
+                    else -> config.rotation.name
+                }
+                append("\n  /ROTATION $rotTok")
+                if (config.includeScreePlot || config.includeLoadingPlot) {
+                    val plots = buildList {
+                        if (config.includeScreePlot) add("EIGEN")
+                        if (config.includeLoadingPlot) add("ROTATION")
+                    }
+                    append("\n  /PLOT ${plots.joinToString(" ")}")
+                }
+                if (config.saveFactorScores) append("\n  /SAVE ${config.scoreMethod.syntaxKeyword}(ALL)")
+                append(".")
+            }
             val res = runInterruptible(computeDispatcher) {
                 MultivariateAndRegressionEngine.runFactorAnalysisWithSave(
                     dataset = ds,
-                    varNames = vars,
-                    fixedFactors = fixedFactors,
-                    rotation = rotation,
-                    suppressBelow = suppressBelow,
-                    sortBySize = sortBySize,
-                    includeScreePlot = screePlot,
-                    includeDescriptives = includeDescriptives,
-                    includeKmoBartlett = includeKmoBartlett,
-                    eigenCutoff = eigenCutoff,
-                    saveFactorScores = saveFactorScores,
+                    varNames = config.vars,
+                    fixedFactors = config.fixedFactors,
+                    rotation = config.rotation,
+                    suppressBelow = config.suppressBelow,
+                    sortBySize = config.sortBySize,
+                    includeScreePlot = config.includeScreePlot,
+                    includeDescriptives = config.includeDescriptives,
+                    includeKmoBartlett = config.includeKmoBartlett,
+                    eigenCutoff = config.eigenCutoff,
+                    saveFactorScores = config.saveFactorScores,
+                    extractionMethod = config.extractionMethod,
+                    analyzeMatrix = config.analyzeMatrix,
+                    includeUnrotatedSolution = config.includeUnrotatedSolution,
+                    maxExtractionIterations = config.maxExtractionIterations,
+                    obliminDelta = config.obliminDelta,
+                    promaxKappa = config.promaxKappa,
+                    maxRotationIterations = config.maxRotationIterations,
+                    applyKaiserNormalization = config.applyKaiserNormalization,
+                    includeLoadingPlot = config.includeLoadingPlot,
+                    includeCorrCoefficients = config.includeCorrCoefficients,
+                    includeCorrSigLevels = config.includeCorrSigLevels,
+                    includeDeterminant = config.includeDeterminant,
+                    includeInverse = config.includeInverse,
+                    includeReproduced = config.includeReproduced,
+                    includeAntiImage = config.includeAntiImage,
+                    scoreMethod = config.scoreMethod,
+                    displayFactorScoreMatrix = config.displayFactorScoreMatrix,
+                    missingMode = config.missingMode,
+                    selectionVar = config.selectionVar,
+                    selectionValue = config.selectionValue,
                     options = opts,
                     syntaxUsed = syn
                 )
@@ -2950,30 +3078,67 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runReliabilityAnalysis(
-        items: List<String>,
-        model: ReliabilityModel,
-        scaleIfDeleted: Boolean,
-        interItem: Boolean,
-        summaryStats: Boolean,
-        alpha: Double? = null,
-        includeIcc: Boolean = false,
-        includeAnovaTable: Boolean = false
-    ) {
+    fun runReliabilityAnalysis(config: ReliabilityUiConfig) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Computing Reliability Analysis...") {
-            val syn = "RELIABILITY /VARIABLES=${items.joinToString(" ")} /MODEL=${model.name}."
+            val scaleTxt = if (config.scaleLabel.isBlank()) "ALL VARIABLES" else "'${config.scaleLabel.trim()}'"
+            val statTokens = buildList {
+                if (config.descriptivesItem) add("DESCRIPTIVES")
+                if (config.descriptivesScale) add("SCALE")
+                if (config.interItemCorr) add("CORR")
+                if (config.interItemCovariances) add("COV")
+                if (config.hotellingT2) add("HOTELLING")
+                if (config.tukeyAdditivity) add("TUKEY")
+                when (config.anovaMode) {
+                    com.example.engine.ReliabilityAnovaMode.F_TEST -> add("ANOVA")
+                    com.example.engine.ReliabilityAnovaMode.FRIEDMAN -> add("FRIEDMAN")
+                    com.example.engine.ReliabilityAnovaMode.COCHRAN_Q -> add("COCHRAN")
+                    com.example.engine.ReliabilityAnovaMode.NONE -> {}
+                }
+            }
+            val sumTokens = buildList {
+                if (config.summaryMeans) add("MEANS")
+                if (config.summaryVariances) add("VARIANCE")
+                if (config.summaryCovariances) add("COV")
+                if (config.summaryCorrelations) add("CORR")
+                if (config.scaleIfDeleted) add("TOTAL")
+            }
+            val syn = buildString {
+                append("RELIABILITY /VARIABLES=${config.items.joinToString(" ")}")
+                append("\n  /SCALE($scaleTxt) ALL")
+                append("\n  /MODEL=${config.model.name}")
+                if (statTokens.isNotEmpty()) append("\n  /STATISTICS=${statTokens.joinToString(" ")}")
+                if (sumTokens.isNotEmpty()) append("\n  /SUMMARY=${sumTokens.joinToString(" ")}")
+                if (config.includeIcc) {
+                    append("\n  /ICC=MODEL(${config.iccModel.name}) TYPE(${config.iccType.name}) CIN(${formatCleanDecimal((1.0 - config.alpha) * 100.0, 1)}) TESTVAL(${config.iccTestValue})")
+                }
+                append(".")
+            }
             val sec = runInterruptible(computeDispatcher) {
                 InferentialAndScaleEngine.runReliability(
                     dataset = ds,
-                    itemNames = items,
-                    model = model,
-                    scaleIfDeleted = scaleIfDeleted,
-                    interItemCorr = interItem,
-                    summaryItemStats = summaryStats,
-                    alpha = alpha,
-                    includeIcc = includeIcc,
-                    includeAnovaTable = includeAnovaTable,
+                    itemNames = config.items,
+                    model = config.model,
+                    scaleIfDeleted = config.scaleIfDeleted,
+                    interItemCorr = config.interItemCorr,
+                    summaryItemStats = config.summaryMeans || config.summaryVariances || config.summaryCovariances || config.summaryCorrelations,
+                    alpha = config.alpha,
+                    includeIcc = config.includeIcc,
+                    includeAnovaTable = config.anovaMode != com.example.engine.ReliabilityAnovaMode.NONE,
+                    scaleLabel = config.scaleLabel,
+                    descriptivesItem = config.descriptivesItem,
+                    descriptivesScale = config.descriptivesScale,
+                    interItemCovariances = config.interItemCovariances,
+                    summaryMeans = config.summaryMeans,
+                    summaryVariances = config.summaryVariances,
+                    summaryCovariances = config.summaryCovariances,
+                    summaryCorrelations = config.summaryCorrelations,
+                    anovaMode = config.anovaMode,
+                    hotellingT2 = config.hotellingT2,
+                    tukeyAdditivity = config.tukeyAdditivity,
+                    iccModel = config.iccModel,
+                    iccType = config.iccType,
+                    iccTestValue = config.iccTestValue,
                     options = opts,
                     syntaxUsed = syn
                 )
@@ -3229,15 +3394,61 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runReplaceMissing(vars: List<String>, method: MissingReplaceMethod, span: Int, createNew: Boolean) {
+    fun runReplaceMissing(
+        vars: List<String>,
+        method: MissingReplaceMethod,
+        span: Int,
+        createNew: Boolean,
+        customNamePrefix: String? = null
+    ) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Replacing Missing Values...") {
             val syn = "RMV /* ${method.label} */ ${vars.joinToString(" ")}."
             val res = runInterruptible(computeDispatcher) {
-                DataManagementEngine.replaceMissingValues(ds, vars, method, span, createNew, opts, syn)
+                DataManagementEngine.replaceMissingValues(
+                    dataset = ds,
+                    varNames = vars,
+                    method = method,
+                    span = span,
+                    createNewVariables = createNew,
+                    options = opts,
+                    syntaxUsed = syn,
+                    customNamePrefix = customNamePrefix
+                )
             }
             res.updatedDataset?.let { updateDataset(it) }
             appendOutputSection(res.section, "Missing values replaced")
+        }
+    }
+
+    fun runCreateDummyVariables(
+        sourceVars: List<String>,
+        rootNamesOrPrefix: String,
+        referenceMode: ExtendedDataTransformEngine.DummyReferenceMode,
+        referenceValue: String
+    ) {
+        val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
+        runBusyWork("Creating Dummy Variables...") {
+            val refClause = when (referenceMode) {
+                ExtendedDataTransformEngine.DummyReferenceMode.ALL_CATEGORIES -> ""
+                ExtendedDataTransformEngine.DummyReferenceMode.OMIT_FIRST -> "\n  /REFERENCE=FIRST"
+                ExtendedDataTransformEngine.DummyReferenceMode.OMIT_LAST -> "\n  /REFERENCE=LAST"
+                ExtendedDataTransformEngine.DummyReferenceMode.OMIT_SPECIFIED -> "\n  /REFERENCE='$referenceValue'"
+            }
+            val syn = "CREATE DUMMY VARIABLES\n  /VARIABLES=${sourceVars.joinToString(" ")}\n  /ROOTNAME=$rootNamesOrPrefix$refClause."
+            val res = runInterruptible(computeDispatcher) {
+                ExtendedDataTransformEngine.runCreateDummyVariables(
+                    dataset = ds,
+                    sourceVars = sourceVars,
+                    rootNamesOrPrefix = rootNamesOrPrefix,
+                    referenceMode = referenceMode,
+                    referenceValue = referenceValue,
+                    options = opts,
+                    syntaxUsed = syn
+                )
+            }
+            res.updatedDataset?.let { updateDataset(it, "Created dummy variables") }
+            appendOutputSection(res.section, "Dummy variables created")
         }
     }
 
@@ -3749,42 +3960,6 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
             }
             context.startActivity(Intent.createChooser(intent, "Share ${format.extension.uppercase()} Report"))
             _uiState.update { it.copy(activeDialog = ActiveDialog.None, statusMessage = "Ready to share ${file.name}") }
-        }
-    }
-
-    fun runResearchWorkflowSynthesis(
-        context: Context,
-        selectedSectionIds: Set<String>,
-        externalAttachments: List<ExternalWizardAttachment>
-    ) {
-        val dsSnapshot = _uiState.value.dataset
-        val chosenSections = _uiState.value.outputSections.filter { it.id in selectedSectionIds }
-        val isFa = _uiState.value.options.language == AppLanguage.FA
-        closeDialog()
-        runBusyWork(if (isFa) "در حال تلفیق و ممیزی شواهد پژوهش..." else "Auditing & synthesizing research sources...") {
-            val total = externalAttachments.size.coerceAtLeast(1)
-            val extracts = withContext(Dispatchers.IO) {
-                externalAttachments.mapIndexed { idx, att ->
-                    reportBusyProgress(
-                        if (isFa) "استخراج ${att.fileName}..." else "Extracting ${att.fileName}...",
-                        (idx.toFloat() / total) * 0.65f
-                    )
-                    ReportFileExtractor.extractFromUri(context, att.uri, att.fileName, att.sourceId, att.sizeBytes)
-                }
-            }
-            reportBusyProgress(if (isFa) "تهیه گزارش تلفیقی ۱۰ بخشی..." else "Building 10-part synthesis report...", 0.85f)
-            val auditResult = runInterruptible(computeDispatcher) {
-                ResearchWorkflowEngine.synthesizeReport(
-                    dataset = dsSnapshot,
-                    selectedSections = chosenSections,
-                    externalExtracts = extracts,
-                    isPersian = isFa
-                )
-            }
-            appendOutputSection(
-                auditResult.reportSection,
-                if (isFa) "گزارش تلفیقی پژوهش (موقتی در حافظه) تولید شد" else "Research Synthesis Report generated (in-memory)"
-            )
         }
     }
 

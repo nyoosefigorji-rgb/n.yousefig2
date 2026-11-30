@@ -404,10 +404,12 @@ fun SpssSubDialogButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     badge: String? = null,
+    enabled: Boolean = true,
     testTag: String? = null
 ) {
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
         modifier = modifier
             .heightIn(min = 48.dp)
