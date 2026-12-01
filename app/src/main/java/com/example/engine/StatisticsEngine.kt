@@ -1939,10 +1939,24 @@ object StatisticsEngine {
             )
         }
 
-        // Bar / Clustered Bar / Stacked Bar / Line / Area / Pie — Single O(N) pass!
+        // Bar / Clustered Bar / Stacked Bar / Error Bar / Line / Area / Pie — Single O(N) pass!
         if (xVar == null) return ChartSpec(chartType = chartType, title = title)
-        val effectiveStat = if (yVar != null && statistic == ChartStatistic.COUNT) ChartStatistic.MEAN else statistic
-        val useClusters = cVar != null && (chartType == ChartType.CLUSTERED_BAR || chartType == ChartType.STACKED_BAR || chartType == ChartType.LINE)
+        val effectiveStat = if (yVar != null && (statistic == ChartStatistic.COUNT || chartType == ChartType.ERROR_BAR)) {
+            ChartStatistic.MEAN
+        } else {
+            statistic
+        }
+        val effectiveErrorBarType = if (chartType == ChartType.ERROR_BAR && errorBarType == ErrorBarType.NONE) {
+            ErrorBarType.CI_95
+        } else {
+            errorBarType
+        }
+        val useClusters = cVar != null && (
+            chartType == ChartType.CLUSTERED_BAR ||
+                chartType == ChartType.STACKED_BAR ||
+                chartType == ChartType.LINE ||
+                chartType == ChartType.ERROR_BAR
+            )
         val trackValues = effectiveStat == ChartStatistic.MEDIAN
 
         val xName = xVar.name
@@ -2006,12 +2020,12 @@ object StatisticsEngine {
                     ChartStatistic.MIN -> if (b.min.isInfinite()) 0.0 else b.min
                     ChartStatistic.MAX -> if (b.max.isInfinite()) 0.0 else b.max
                 }
-                val err = if (b != null && errorBarType != ErrorBarType.NONE && yVar != null && b.count >= 2) {
+                val err = if (b != null && effectiveErrorBarType != ErrorBarType.NONE && yVar != null && b.count >= 2) {
                     val sd = sqrt(b.m2 / (b.count - 1))
                     val se = sd / sqrt(b.count.toDouble())
-                    when (errorBarType) {
+                    when (effectiveErrorBarType) {
                         ErrorBarType.NONE -> 0.0
-                        ErrorBarType.CI_95 -> 1.96 * se
+                        ErrorBarType.CI_95 -> ProbabilityDistributions.tCritical((b.count - 1).toDouble(), 0.05) * se
                         ErrorBarType.SE -> 2.0 * se
                         ErrorBarType.SD -> 2.0 * sd
                     }
@@ -2041,7 +2055,7 @@ object StatisticsEngine {
             categories = categories,
             series = seriesList,
             sampleCount = validCount,
-            errorBarType = errorBarType
+            errorBarType = effectiveErrorBarType
         )
     }
 

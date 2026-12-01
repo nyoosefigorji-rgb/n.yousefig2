@@ -117,6 +117,7 @@ import com.example.ui.dialogs.RocCurveDialog
 import com.example.ui.dialogs.ValidateDataDialog
 import com.example.ui.dialogs.BivariateCorrDialog
 import com.example.ui.dialogs.CaseStudiesHelpDialog
+import com.example.ui.dialogs.CaseSummariesDialog
 import com.example.ui.dialogs.ChartBuilderDialog
 import com.example.ui.dialogs.ComputeVariableDialog
 import com.example.ui.dialogs.CopyDatasetDialog
@@ -134,14 +135,17 @@ import com.example.ui.dialogs.ExportOutputDialog
 import com.example.ui.dialogs.FactorAnalysisDialog
 import com.example.ui.dialogs.FindReplaceDialog
 import com.example.ui.dialogs.FrequenciesDialog
+import com.example.ui.dialogs.GeneralLoglinearDialog
 import com.example.ui.dialogs.GlmMultivariateDialog
 import com.example.ui.dialogs.GlmUnivariateDialog
 import com.example.ui.dialogs.GlossaryHelpDialog
 import com.example.ui.dialogs.GoToCaseVarDialog
+import com.example.ui.dialogs.HiloglinearDialog
 import com.example.ui.dialogs.IndependentTDialog
 import com.example.ui.dialogs.KMeansClusterDialog
 import com.example.ui.dialogs.KaplanMeierDialog
 import com.example.ui.dialogs.LinearRegressionDialog
+import com.example.ui.dialogs.MdsAlscalDialog
 import com.example.ui.dialogs.MeansSubgroupsDialog
 import com.example.ui.dialogs.MediationSobelDialog
 import com.example.ui.dialogs.MemoryManagerDialog
@@ -728,16 +732,42 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     onRun = { vars, tgt, meas, z -> viewModel.runDistances(vars, tgt, meas, z) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
+                ActiveDialog.CaseSummaries -> CaseSummariesDialog(
+                    dataset = state.dataset,
+                    onDismiss = { viewModel.closeDialog() },
+                    onRun = { config -> viewModel.runCaseSummaries(config) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
+                )
+                ActiveDialog.MdsAlscal -> MdsAlscalDialog(
+                    dataset = state.dataset,
+                    onDismiss = { viewModel.closeDialog() },
+                    onRun = { config -> viewModel.runMdsAlscal(config) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
+                )
+                ActiveDialog.Hiloglinear -> HiloglinearDialog(
+                    dataset = state.dataset,
+                    onDismiss = { viewModel.closeDialog() },
+                    onRun = { config -> viewModel.runHiloglinear(config) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
+                )
+                is ActiveDialog.GeneralLoglinear -> GeneralLoglinearDialog(
+                    dataset = state.dataset,
+                    options = state.options,
+                    isLogitMode = dlg.isLogitMode,
+                    onDismiss = { viewModel.closeDialog() },
+                    onRun = { config -> viewModel.runGeneralLoglinear(config) },
+                    onPasteSyntax = { viewModel.pasteSyntax(it) }
+                )
                 ActiveDialog.CurveEstimation -> CurveEstimationDialog(
                     dataset = state.dataset,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { dep, ind, mdls, plt -> viewModel.runCurveEstimation(dep, ind, mdls, plt) },
+                    onRun = { config -> viewModel.runCurveEstimation(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.HierarchicalCluster -> HierarchicalClusterDialog(
                     dataset = state.dataset,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { vars, k, lnk, dist, z, save -> viewModel.runHierarchicalCluster(vars, k, lnk, dist, z, save) },
+                    onRun = { config -> viewModel.runHierarchicalCluster(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.LifeTables -> LifeTablesDialog(
@@ -951,9 +981,7 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { deps, grp, alp, anov, lin ->
-                        viewModel.runCompareMeansSubgroups(deps, grp, alp, anov, lin)
-                    },
+                    onRun = { config -> viewModel.runCompareMeansSubgroups(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.GlmUnivariate -> GlmUnivariateDialog(
@@ -969,18 +997,14 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { deps, fac, alp, desc, eta, pwr, hom ->
-                        viewModel.runGlmMultivariate(deps, fac, alp, desc, eta, pwr, hom)
-                    },
+                    onRun = { config -> viewModel.runGlmMultivariate(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.GlmRepeated -> RepeatedMeasuresDialog(
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { wName, wVars, bFac, alp, desc, eta, pwr, pairBonf ->
-                        viewModel.runRepeatedMeasuresAnova(wName, wVars, bFac, alp, desc, eta, pwr, pairBonf)
-                    },
+                    onRun = { config -> viewModel.runRepeatedMeasuresAnova(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.BivariateCorr -> BivariateCorrDialog(
@@ -1010,20 +1034,14 @@ fun StatLabApp(viewModel: StatLabViewModel = viewModel()) {
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { dv, covs, cats, meth, pin, pout, cut, cil, hl, sProb, sGrp ->
-                        viewModel.runBinaryLogistic(dv, covs, cats, meth, pin, pout, cut, cil, hl, sProb, sGrp)
-                    },
+                    onRun = { config -> viewModel.runBinaryLogistic(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.DiscriminantAnalysis -> DiscriminantAnalysisDialog(
                     dataset = state.dataset,
                     options = state.options,
                     onDismiss = { viewModel.closeDialog() },
-                    onRun = { gv, gMin, gMax, ivs, eqP, desc, anov, boxM, str, fish, loo, sScr, sGrp, alp ->
-                        viewModel.runDiscriminantAnalysis(
-                            gv, gMin, gMax, ivs, eqP, desc, anov, boxM, str, fish, loo, sScr, sGrp, alp
-                        )
-                    },
+                    onRun = { config -> viewModel.runDiscriminantAnalysis(config) },
                     onPasteSyntax = { viewModel.pasteSyntax(it) }
                 )
                 ActiveDialog.MediationSobel -> MediationSobelDialog(

@@ -256,37 +256,83 @@ fun GlmUnivariateDialog(
     }
 }
 
+data class BinaryLogisticUiConfig(
+    val depVar: String,
+    val covariates: List<String>,
+    val categoricals: List<String> = emptyList(),
+    val method: LogisticMethod = LogisticMethod.ENTER,
+    val entryAlpha: Double = 0.05,
+    val removalAlpha: Double = 0.10,
+    val cutoff: Double = 0.50,
+    val confidenceLevel: Double = 0.95,
+    val includeHosmerLemeshow: Boolean = true,
+    val savePredProb: Boolean = false,
+    val savePredGroup: Boolean = false,
+    val deviationContrast: Boolean = false,
+    val referenceFirst: Boolean = false,
+    val selectionVarName: String? = null,
+    val selectionValue: String? = null,
+    val includeCorrelationsOfEstimates: Boolean = false,
+    val includeCasewiseResiduals: Boolean = false,
+    val outlierStdCut: Double = 2.0,
+    val includeClassificationPlot: Boolean = false,
+    val saveResiduals: Boolean = false
+)
+
+data class DiscriminantAnalysisUiConfig(
+    val groupVar: String,
+    val groupMin: Double? = null,
+    val groupMax: Double? = null,
+    val indepVars: List<String>,
+    val priorsEqual: Boolean = true,
+    val includeDescriptives: Boolean = true,
+    val includeAnova: Boolean = true,
+    val includeBoxM: Boolean = true,
+    val includeStructureMatrix: Boolean = true,
+    val includeFisherCoeffs: Boolean = true,
+    val leaveOneOutCrossVal: Boolean = true,
+    val saveDiscScores: Boolean = false,
+    val savePredGroup: Boolean = false,
+    val alpha: Double = 0.05,
+    val useStepwiseWilks: Boolean = false,
+    val fEntry: Double = 3.84,
+    val fRemoval: Double = 2.71,
+    val selectionVarName: String? = null,
+    val selectionValue: String? = null,
+    val includeUnstandardizedCoeffs: Boolean = false,
+    val includeSeparateGroupCov: Boolean = false,
+    val includeCasewiseStats: Boolean = false,
+    val includeCombinedPlot: Boolean = true
+)
+
 @Composable
 fun BinaryLogisticDialog(
     dataset: Dataset,
     options: AppOptions,
     onDismiss: () -> Unit,
-    onRun: (
-        depVar: String,
-        covariates: List<String>,
-        categoricals: List<String>,
-        method: LogisticMethod,
-        entryAlpha: Double,
-        removalAlpha: Double,
-        cutoff: Double,
-        confidenceLevel: Double,
-        includeHosmerLemeshow: Boolean,
-        savePredProb: Boolean,
-        savePredGroup: Boolean
-    ) -> Unit,
+    onRun: (BinaryLogisticUiConfig) -> Unit,
     onPasteSyntax: (String) -> Unit
 ) {
     var depVar by remember { mutableStateOf<String?>(null) }
     var covariates by remember { mutableStateOf(listOf<String>()) }
     var categoricals by remember { mutableStateOf(listOf<String>()) }
+    var deviationContrast by remember { mutableStateOf(false) }
+    var referenceFirst by remember { mutableStateOf(false) }
+    var selectionVar by remember { mutableStateOf<String?>(null) }
+    var selectionVal by remember { mutableStateOf("") }
     var method by remember { mutableStateOf(LogisticMethod.ENTER) }
     var entryAlpha by remember { mutableStateOf(0.05) }
     var removalAlpha by remember { mutableStateOf(0.10) }
     var cutoff by remember { mutableStateOf(0.50) }
     var ciLevel by remember(options.defaultAlpha) { mutableStateOf(1.0 - options.defaultAlpha) }
     var incHL by remember { mutableStateOf(true) }
+    var incCorrEst by remember { mutableStateOf(false) }
+    var incCasewise by remember { mutableStateOf(false) }
+    var outlierCut by remember { mutableStateOf(2.0) }
+    var incClassPlot by remember { mutableStateOf(false) }
     var saveProb by remember { mutableStateOf(false) }
     var saveGrp by remember { mutableStateOf(false) }
+    var saveResid by remember { mutableStateOf(false) }
     var activeSub by remember { mutableStateOf(LogisticSub.NONE) }
 
     SpssDialogShell(
@@ -296,42 +342,59 @@ fun BinaryLogisticDialog(
         okEnabled = depVar != null && covariates.isNotEmpty(),
         onOk = {
             onRun(
-                depVar!!,
-                covariates,
-                categoricals.filter { it in covariates },
-                method,
-                entryAlpha,
-                removalAlpha,
-                cutoff,
-                ciLevel,
-                incHL,
-                saveProb,
-                saveGrp
+                BinaryLogisticUiConfig(
+                    depVar = depVar!!,
+                    covariates = covariates,
+                    categoricals = categoricals.filter { it in covariates },
+                    method = method,
+                    entryAlpha = entryAlpha,
+                    removalAlpha = removalAlpha,
+                    cutoff = cutoff,
+                    confidenceLevel = ciLevel,
+                    includeHosmerLemeshow = incHL,
+                    savePredProb = saveProb,
+                    savePredGroup = saveGrp,
+                    deviationContrast = deviationContrast,
+                    referenceFirst = referenceFirst,
+                    selectionVarName = selectionVar,
+                    selectionValue = selectionVal.takeIf { selectionVar != null && it.isNotBlank() },
+                    includeCorrelationsOfEstimates = incCorrEst,
+                    includeCasewiseResiduals = incCasewise,
+                    outlierStdCut = outlierCut,
+                    includeClassificationPlot = incClassPlot,
+                    saveResiduals = saveResid
+                )
             )
         },
         onPaste = {
             val catLine = if (categoricals.any { it in covariates }) {
-                "\n  /CATEGORICAL=${categoricals.filter { it in covariates }.joinToString(" ")}"
+                val cType = if (deviationContrast) "DEVIATION" else "INDICATOR"
+                val refTok = if (referenceFirst) "(FIRST)" else "(LAST)"
+                val cDefs = categoricals.filter { it in covariates }.joinToString(" ") { "/CONTRAST($it)=$cType$refTok" }
+                "\n  /CATEGORICAL=${categoricals.filter { it in covariates }.joinToString(" ")}\n  $cDefs"
             } else ""
-            val saveToks = buildList { if (saveProb) add("PROB"); if (saveGrp) add("PGROUP") }
+            val selLine = if (selectionVar != null && selectionVal.isNotBlank()) "\n  /SELECT=$selectionVar EQ '${selectionVal.trim()}'" else ""
+            val saveToks = buildList { if (saveProb) add("PROB"); if (saveGrp) add("PGROUP"); if (saveResid) add("RESID LRESID SRESID ZRESID DEV") }
             val saveLine = if (saveToks.isNotEmpty()) "\n  /SAVE=${saveToks.joinToString(" ")}" else ""
-            val printLine = if (incHL) "\n  /PRINT=GOODFIT CI(${(ciLevel * 100.0).toInt()})" else "\n  /PRINT=CI(${(ciLevel * 100.0).toInt()})"
+            val printToks = buildList {
+                if (incHL) add("GOODFIT")
+                if (incCorrEst) add("CORR")
+                if (incClassPlot) add("CLASSTABLE")
+                add("CI(${(ciLevel * 100.0).toInt()})")
+            }.joinToString(" ")
+            val caseLine = if (incCasewise) "\n  /CASEWISE=OUTLIER($outlierCut)" else ""
             onPasteSyntax(
-                "LOGISTIC REGRESSION VARIABLES $depVar\n  /METHOD=${method.syntaxKeyword} ${covariates.joinToString(" ")}$catLine$saveLine$printLine\n  /CRITERIA=PIN($entryAlpha) POUT($removalAlpha) CUT($cutoff)."
+                "LOGISTIC REGRESSION VARIABLES $depVar$selLine\n  /METHOD=${method.syntaxKeyword} ${covariates.joinToString(" ")}$catLine$saveLine\n  /PRINT=$printToks$caseLine\n  /CRITERIA=PIN($entryAlpha) POUT($removalAlpha) CUT($cutoff)."
             )
         },
         onReset = {
-            depVar = null
-            covariates = emptyList()
-            categoricals = emptyList()
-            method = LogisticMethod.ENTER
-            entryAlpha = 0.05
-            removalAlpha = 0.10
-            cutoff = 0.50
+            depVar = null; covariates = emptyList(); categoricals = emptyList()
+            deviationContrast = false; referenceFirst = false
+            selectionVar = null; selectionVal = ""
+            method = LogisticMethod.ENTER; entryAlpha = 0.05; removalAlpha = 0.10; cutoff = 0.50
             ciLevel = 1.0 - options.defaultAlpha
-            incHL = true
-            saveProb = false
-            saveGrp = false
+            incHL = true; incCorrEst = false; incCasewise = false; outlierCut = 2.0; incClassPlot = false
+            saveProb = false; saveGrp = false; saveResid = false
         }
     ) {
         SingleVariableSelector(
@@ -347,7 +410,7 @@ fun BinaryLogisticDialog(
         }
         Spacer(Modifier.height(8.dp))
         MultiVariableTransferBox(
-            availableVariables = dataset.variables.filter { it.name != depVar },
+            availableVariables = dataset.variables.filter { it.name != depVar && it.name != selectionVar },
             selectedNames = covariates,
             targetTitle = "Covariates:",
             onAdd = { covariates = covariates + it },
@@ -356,6 +419,22 @@ fun BinaryLogisticDialog(
                 categoricals = categoricals - it
             }
         )
+        Spacer(Modifier.height(6.dp))
+        SingleVariableSelector(
+            label = "Selection Variable (Optional split):",
+            variables = dataset.variables.filter { it.name != depVar && it.name !in covariates },
+            selectedName = selectionVar,
+            allowNone = true
+        ) { selectionVar = it }
+        if (selectionVar != null) {
+            OutlinedTextField(
+                value = selectionVal,
+                onValueChange = { selectionVal = it },
+                label = { Text("Rule Value (Select cases where $selectionVar = value)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Text("Method:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -380,7 +459,7 @@ fun BinaryLogisticDialog(
             )
             SpssSubDialogButton(
                 label = "Save...",
-                badge = if (saveProb || saveGrp) "On" else null,
+                badge = if (saveProb || saveGrp || saveResid) "On" else null,
                 onClick = { activeSub = LogisticSub.SAVE },
                 modifier = Modifier.weight(1f),
                 testTag = "logistic_save_btn"
@@ -398,12 +477,16 @@ fun BinaryLogisticDialog(
     when (activeSub) {
         LogisticSub.CATEGORICAL -> {
             var draftCats by remember(categoricals) { mutableStateOf(categoricals.filter { it in covariates }) }
+            var dDev by remember(deviationContrast) { mutableStateOf(deviationContrast) }
+            var dFirst by remember(referenceFirst) { mutableStateOf(referenceFirst) }
             val covVars = remember(dataset.variables, covariates) { dataset.variables.filter { it.name in covariates } }
             SpssSubDialog(
                 title = "Logistic Regression: Define Categorical Variables",
                 onDismiss = { activeSub = LogisticSub.NONE },
                 onContinue = {
                     categoricals = draftCats
+                    deviationContrast = dDev
+                    referenceFirst = dFirst
                     activeSub = LogisticSub.NONE
                 }
             ) {
@@ -414,27 +497,59 @@ fun BinaryLogisticDialog(
                     onAdd = { draftCats = draftCats + it },
                     onRemove = { draftCats = draftCats - it }
                 )
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Change Contrast:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable { dDev = false }) {
+                        RadioButton(selected = !dDev, onClick = { dDev = false })
+                        Text("Indicator", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable { dDev = true }) {
+                        RadioButton(selected = dDev, onClick = { dDev = true })
+                        Text("Deviation", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Text("Reference Category:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable { dFirst = false }) {
+                        RadioButton(selected = !dFirst, onClick = { dFirst = false })
+                        Text("Last", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable { dFirst = true }) {
+                        RadioButton(selected = dFirst, onClick = { dFirst = true })
+                        Text("First", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
         }
         LogisticSub.SAVE -> {
             var dProb by remember(saveProb) { mutableStateOf(saveProb) }
             var dGrp by remember(saveGrp) { mutableStateOf(saveGrp) }
+            var dRes by remember(saveResid) { mutableStateOf(saveResid) }
             SpssSubDialog(
                 title = "Logistic Regression: Save",
                 onDismiss = { activeSub = LogisticSub.NONE },
                 onContinue = {
                     saveProb = dProb
                     saveGrp = dGrp
+                    saveResid = dRes
                     activeSub = LogisticSub.NONE
                 }
             ) {
                 Text("Predicted Values", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                DialogCheckboxRow("Probabilities (saves PRE_1 variable)", dProb) { dProb = it }
-                DialogCheckboxRow("Group membership (saves PGR_1 variable)", dGrp) { dGrp = it }
+                DialogCheckboxRow("Probabilities (PRE_1)", dProb) { dProb = it }
+                DialogCheckboxRow("Group membership (PGR_1)", dGrp) { dGrp = it }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Residuals", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                DialogCheckboxRow("Unstandardized, Logit, Studentized, Standardized & Deviance (RES_1, LRE_1, SRE_1, ZRE_1, DEV_1)", dRes) { dRes = it }
             }
         }
         LogisticSub.OPTIONS -> {
             var dHL by remember(incHL) { mutableStateOf(incHL) }
+            var dCorr by remember(incCorrEst) { mutableStateOf(incCorrEst) }
+            var dCase by remember(incCasewise) { mutableStateOf(incCasewise) }
+            var dOutStr by remember(outlierCut) { mutableStateOf(String.format(Locale.US, "%.1f", outlierCut)) }
+            var dPlot by remember(incClassPlot) { mutableStateOf(incClassPlot) }
             var dAlpha by remember(ciLevel) { mutableStateOf(1.0 - ciLevel) }
             var dCutStr by remember(cutoff) { mutableStateOf(String.format(Locale.US, "%.2f", cutoff)) }
             var dPinStr by remember(entryAlpha) { mutableStateOf(String.format(Locale.US, "%.2f", entryAlpha)) }
@@ -444,6 +559,10 @@ fun BinaryLogisticDialog(
                 onDismiss = { activeSub = LogisticSub.NONE },
                 onContinue = {
                     incHL = dHL
+                    incCorrEst = dCorr
+                    incCasewise = dCase
+                    outlierCut = (com.example.model.toLocalizedDoubleOrNull(dOutStr) ?: 2.0).coerceIn(1.0, 5.0)
+                    incClassPlot = dPlot
                     ciLevel = (1.0 - dAlpha).coerceIn(0.50, 0.999)
                     cutoff = (com.example.model.toLocalizedDoubleOrNull(dCutStr) ?: 0.50).coerceIn(0.01, 0.99)
                     entryAlpha = (com.example.model.toLocalizedDoubleOrNull(dPinStr) ?: 0.05).coerceIn(0.001, 0.50)
@@ -452,7 +571,19 @@ fun BinaryLogisticDialog(
                 }
             ) {
                 Text("Statistics and Plots", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                DialogCheckboxRow("Hosmer-Lemeshow goodness-of-fit test", dHL) { dHL = it }
+                DialogCheckboxRow("Classification plots", dPlot) { dPlot = it }
+                DialogCheckboxRow("Hosmer-Lemeshow goodness-of-fit", dHL) { dHL = it }
+                DialogCheckboxRow("Casewise listing of residuals (Outliers)", dCase) { dCase = it }
+                if (dCase) {
+                    OutlinedTextField(
+                        value = dOutStr,
+                        onValueChange = { dOutStr = it },
+                        label = { Text("Outliers outside (std dev)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                DialogCheckboxRow("Correlations of estimates", dCorr) { dCorr = it }
                 SpssAlphaCiSelector(alpha = dAlpha, onAlphaChange = { dAlpha = it }, showAsConfidence = true)
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 OutlinedTextField(
@@ -489,22 +620,7 @@ fun DiscriminantAnalysisDialog(
     dataset: Dataset,
     options: AppOptions,
     onDismiss: () -> Unit,
-    onRun: (
-        groupVar: String,
-        groupMin: Double?,
-        groupMax: Double?,
-        indepVars: List<String>,
-        priorsEqual: Boolean,
-        includeDescriptives: Boolean,
-        includeAnova: Boolean,
-        includeBoxM: Boolean,
-        includeStructureMatrix: Boolean,
-        includeFisherCoeffs: Boolean,
-        leaveOneOutCrossVal: Boolean,
-        saveDiscScores: Boolean,
-        savePredGroup: Boolean,
-        alpha: Double
-    ) -> Unit,
+    onRun: (DiscriminantAnalysisUiConfig) -> Unit,
     onPasteSyntax: (String) -> Unit
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
@@ -512,6 +628,11 @@ fun DiscriminantAnalysisDialog(
     var minStr by remember { mutableStateOf("1") }
     var maxStr by remember { mutableStateOf("3") }
     var indepVars by remember { mutableStateOf(listOf<String>()) }
+    var selectionVar by remember { mutableStateOf<String?>(null) }
+    var selectionVal by remember { mutableStateOf("") }
+    var useStepwise by remember { mutableStateOf(false) }
+    var fEntryStr by remember { mutableStateOf("3.84") }
+    var fRemStr by remember { mutableStateOf("2.71") }
 
     var priorsEqual by remember { mutableStateOf(true) }
     var incDesc by remember { mutableStateOf(true) }
@@ -519,11 +640,18 @@ fun DiscriminantAnalysisDialog(
     var incBoxM by remember { mutableStateOf(true) }
     var incStructure by remember { mutableStateOf(true) }
     var incFisher by remember { mutableStateOf(true) }
+    var incUnstd by remember { mutableStateOf(false) }
+    var incSepCov by remember { mutableStateOf(false) }
+    var incCasewise by remember { mutableStateOf(false) }
+    var incCombPlot by remember { mutableStateOf(true) }
     var looCv by remember { mutableStateOf(true) }
     var saveScores by remember { mutableStateOf(false) }
     var saveGrp by remember { mutableStateOf(false) }
     var alpha by remember(options.defaultAlpha) { mutableStateOf(options.defaultAlpha) }
     var activeSub by remember { mutableStateOf(DiscriminantSub.NONE) }
+
+    val fEntry = (com.example.model.toLocalizedDoubleOrNull(fEntryStr) ?: 3.84).coerceIn(0.5, 25.0)
+    val fRemoval = (com.example.model.toLocalizedDoubleOrNull(fRemStr) ?: 2.71).coerceIn(0.1, fEntry)
 
     SpssDialogShell(
         title = "Discriminant Analysis",
@@ -532,53 +660,61 @@ fun DiscriminantAnalysisDialog(
         okEnabled = groupVar != null && indepVars.isNotEmpty(),
         onOk = {
             onRun(
-                groupVar!!,
-                com.example.model.toLocalizedDoubleOrNull(minStr),
-                com.example.model.toLocalizedDoubleOrNull(maxStr),
-                indepVars,
-                priorsEqual,
-                incDesc,
-                incAnova,
-                incBoxM,
-                incStructure,
-                incFisher,
-                looCv,
-                saveScores,
-                saveGrp,
-                alpha
+                DiscriminantAnalysisUiConfig(
+                    groupVar = groupVar!!,
+                    groupMin = com.example.model.toLocalizedDoubleOrNull(minStr),
+                    groupMax = com.example.model.toLocalizedDoubleOrNull(maxStr),
+                    indepVars = indepVars,
+                    priorsEqual = priorsEqual,
+                    includeDescriptives = incDesc,
+                    includeAnova = incAnova,
+                    includeBoxM = incBoxM,
+                    includeStructureMatrix = incStructure,
+                    includeFisherCoeffs = incFisher,
+                    leaveOneOutCrossVal = looCv,
+                    saveDiscScores = saveScores,
+                    savePredGroup = saveGrp,
+                    alpha = alpha,
+                    useStepwiseWilks = useStepwise,
+                    fEntry = fEntry,
+                    fRemoval = fRemoval,
+                    selectionVarName = selectionVar,
+                    selectionValue = selectionVal.takeIf { selectionVar != null && it.isNotBlank() },
+                    includeUnstandardizedCoeffs = incUnstd,
+                    includeSeparateGroupCov = incSepCov,
+                    includeCasewiseStats = incCasewise,
+                    includeCombinedPlot = incCombPlot
+                )
             )
         },
         onPaste = {
             val rng = if (minStr.isNotBlank() && maxStr.isNotBlank()) "(${minStr.trim()} ${maxStr.trim()})" else "(1 3)"
+            val methodLine = if (useStepwise) "\n  /METHOD=WILKS\n  /FIN=$fEntry\n  /FOUT=$fRemoval" else ""
+            val selLine = if (selectionVar != null && selectionVal.isNotBlank()) "\n  /SELECT=$selectionVar(${selectionVal.trim()})" else ""
             val statsToks = buildList {
                 if (incDesc) add("MEAN STDDEV")
                 if (incAnova) add("UNIVF")
                 if (incBoxM) add("BOXM")
                 if (incFisher) add("COEFF")
+                if (incUnstd) add("RAW")
+                if (incCasewise) add("CASES")
                 add("TABLE")
                 if (looCv) add("CROSSVAL")
             }.joinToString(" ")
+            val plotLine = if (incCombPlot) "\n  /PLOT=COMBINED" else ""
             val saveToks = buildList { if (saveGrp) add("CLASS"); if (saveScores) add("SCORES") }
             val saveLine = if (saveToks.isNotEmpty()) "\n  /SAVE=${saveToks.joinToString(" ")}" else ""
             onPasteSyntax(
-                "DISCRIMINANT\n  /GROUPS=$groupVar$rng\n  /VARIABLES=${indepVars.joinToString(" ")}\n  /PRIORS=${if (priorsEqual) "EQUAL" else "SIZE"}\n  /STATISTICS=$statsToks$saveLine."
+                "DISCRIMINANT\n  /GROUPS=$groupVar$rng\n  /VARIABLES=${indepVars.joinToString(" ")}$selLine$methodLine\n  /PRIORS=${if (priorsEqual) "EQUAL" else "SIZE"}\n  /STATISTICS=$statsToks$plotLine$saveLine."
             )
         },
         onReset = {
-            groupVar = null
-            minStr = "1"
-            maxStr = "3"
-            indepVars = emptyList()
-            priorsEqual = true
-            incDesc = true
-            incAnova = true
-            incBoxM = true
-            incStructure = true
-            incFisher = true
-            looCv = true
-            saveScores = false
-            saveGrp = false
-            alpha = options.defaultAlpha
+            groupVar = null; minStr = "1"; maxStr = "3"; indepVars = emptyList()
+            selectionVar = null; selectionVal = ""; useStepwise = false; fEntryStr = "3.84"; fRemStr = "2.71"
+            priorsEqual = true; incDesc = true; incAnova = true; incBoxM = true
+            incStructure = true; incFisher = true; incUnstd = false; incSepCov = false
+            incCasewise = false; incCombPlot = true; looCv = true
+            saveScores = false; saveGrp = false; alpha = options.defaultAlpha
         }
     ) {
         SingleVariableSelector(
@@ -597,12 +733,46 @@ fun DiscriminantAnalysisDialog(
         }
         Spacer(Modifier.height(8.dp))
         MultiVariableTransferBox(
-            availableVariables = numVars.filter { it.name != groupVar },
+            availableVariables = numVars.filter { it.name != groupVar && it.name != selectionVar },
             selectedNames = indepVars,
             targetTitle = "Independents:",
             onAdd = { indepVars = indepVars + it },
             onRemove = { indepVars = indepVars - it }
         )
+        Spacer(Modifier.height(6.dp))
+        Text("Variable Selection Method:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        Row(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable { useStepwise = false }) {
+                RadioButton(selected = !useStepwise, onClick = { useStepwise = false })
+                Text("Enter independents together", style = MaterialTheme.typography.bodySmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable { useStepwise = true }) {
+                RadioButton(selected = useStepwise, onClick = { useStepwise = true })
+                Text("Use stepwise (Wilks)", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (useStepwise) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = fEntryStr, onValueChange = { fEntryStr = it }, label = { Text("F to Enter") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = fRemStr, onValueChange = { fRemStr = it }, label = { Text("F to Remove") }, singleLine = true, modifier = Modifier.weight(1f))
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        SingleVariableSelector(
+            label = "Selection Variable (Optional split):",
+            variables = dataset.variables.filter { it.name != groupVar && it.name !in indepVars },
+            selectedName = selectionVar,
+            allowNone = true
+        ) { selectionVar = it }
+        if (selectionVar != null) {
+            OutlinedTextField(
+                value = selectionVal,
+                onValueChange = { selectionVal = it },
+                label = { Text("Value ($selectionVar = value)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SpssSubDialogButton(
@@ -635,17 +805,14 @@ fun DiscriminantAnalysisDialog(
             var dBoxM by remember(incBoxM) { mutableStateOf(incBoxM) }
             var dStruct by remember(incStructure) { mutableStateOf(incStructure) }
             var dFisher by remember(incFisher) { mutableStateOf(incFisher) }
+            var dUnstd by remember(incUnstd) { mutableStateOf(incUnstd) }
             var dAlpha by remember(alpha) { mutableStateOf(alpha) }
             SpssSubDialog(
                 title = "Discriminant Analysis: Statistics",
                 onDismiss = { activeSub = DiscriminantSub.NONE },
                 onContinue = {
-                    incDesc = dDesc
-                    incAnova = dAnova
-                    incBoxM = dBoxM
-                    incStructure = dStruct
-                    incFisher = dFisher
-                    alpha = dAlpha
+                    incDesc = dDesc; incAnova = dAnova; incBoxM = dBoxM
+                    incStructure = dStruct; incFisher = dFisher; incUnstd = dUnstd; alpha = dAlpha
                     activeSub = DiscriminantSub.NONE
                 }
             ) {
@@ -656,6 +823,7 @@ fun DiscriminantAnalysisDialog(
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Function Coefficients & Matrices", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 DialogCheckboxRow("Fisher's linear discriminant functions", dFisher) { dFisher = it }
+                DialogCheckboxRow("Unstandardized canonical coefficients", dUnstd) { dUnstd = it }
                 DialogCheckboxRow("Structure matrix (pooled within-groups correlations)", dStruct) { dStruct = it }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 SpssAlphaCiSelector(alpha = dAlpha, onAlphaChange = { dAlpha = it }, showAsConfidence = false)
@@ -664,12 +832,15 @@ fun DiscriminantAnalysisDialog(
         DiscriminantSub.CLASSIFY -> {
             var dPriorsEq by remember(priorsEqual) { mutableStateOf(priorsEqual) }
             var dLoo by remember(looCv) { mutableStateOf(looCv) }
+            var dSepCov by remember(incSepCov) { mutableStateOf(incSepCov) }
+            var dCases by remember(incCasewise) { mutableStateOf(incCasewise) }
+            var dPlot by remember(incCombPlot) { mutableStateOf(incCombPlot) }
             SpssSubDialog(
                 title = "Discriminant Analysis: Classification",
                 onDismiss = { activeSub = DiscriminantSub.NONE },
                 onContinue = {
-                    priorsEqual = dPriorsEq
-                    looCv = dLoo
+                    priorsEqual = dPriorsEq; looCv = dLoo
+                    incSepCov = dSepCov; incCasewise = dCases; incCombPlot = dPlot
                     activeSub = DiscriminantSub.NONE
                 }
             ) {
@@ -683,8 +854,20 @@ fun DiscriminantAnalysisDialog(
                     Text("Compute from group sizes", style = MaterialTheme.typography.bodySmall)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                Text("Display", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Use Covariance Matrix", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { dSepCov = false }) {
+                    RadioButton(selected = !dSepCov, onClick = { dSepCov = false })
+                    Text("Within-groups", style = MaterialTheme.typography.bodySmall)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { dSepCov = true }) {
+                    RadioButton(selected = dSepCov, onClick = { dSepCov = true })
+                    Text("Separate-groups", style = MaterialTheme.typography.bodySmall)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Display & Plots", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                DialogCheckboxRow("Casewise results", dCases) { dCases = it }
                 DialogCheckboxRow("Leave-one-out classification (Cross-validation)", dLoo) { dLoo = it }
+                DialogCheckboxRow("Combined-groups scatter plot", dPlot) { dPlot = it }
             }
         }
         DiscriminantSub.SAVE -> {
@@ -694,8 +877,7 @@ fun DiscriminantAnalysisDialog(
                 title = "Discriminant Analysis: Save",
                 onDismiss = { activeSub = DiscriminantSub.NONE },
                 onContinue = {
-                    saveGrp = dGrp
-                    saveScores = dScores
+                    saveGrp = dGrp; saveScores = dScores
                     activeSub = DiscriminantSub.NONE
                 }
             ) {

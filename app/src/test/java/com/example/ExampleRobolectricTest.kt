@@ -682,11 +682,13 @@ class ExampleRobolectricTest {
 
         // Compare Means > Means...
         vm.runCompareMeansSubgroups(
-            depVars = listOf("income"),
-            groupVar = "age_grp",
-            alpha = 0.05,
-            includeAnova = true,
-            includeLinearity = true
+            com.example.ui.dialogs.MeansSubgroupsUiConfig(
+                depVars = listOf("income"),
+                groupVar = "age_grp",
+                alpha = 0.05,
+                includeAnova = true,
+                includeLinearity = true
+            )
         )
         waitUntil { !vm.uiState.value.isBusy && vm.uiState.value.outputSections.any { it.title == "Means" } }
 

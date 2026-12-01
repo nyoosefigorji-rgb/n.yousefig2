@@ -22,6 +22,8 @@ import com.example.data.SavedDatasetSummary
 import com.example.data.TextEncodingOption
 import com.example.data.TextImportConfig
 import com.example.engine.AggregateFunc
+import com.example.engine.CaseSummaryAndMdsEngine
+import com.example.engine.CaseSummaryStat
 import com.example.engine.ClusterAndGlmEngine
 import com.example.engine.CorrCoefficient
 import com.example.engine.CrosstabsCellsConfig
@@ -37,9 +39,12 @@ import com.example.engine.FrequenciesChartConfig
 import com.example.engine.FrequenciesStatsConfig
 import com.example.engine.HierarchicalDistance
 import com.example.engine.HierarchicalLinkage
+import com.example.engine.HierarchicalTransform
 import com.example.engine.InferentialAndScaleEngine
 import com.example.engine.LinearRegressionSaveConfig
+import com.example.engine.LogLinearEngine
 import com.example.engine.LogisticMethod
+import com.example.engine.MdsDistanceMode
 import com.example.engine.MemoryResourceGuard
 import com.example.engine.MissingReplaceMethod
 import com.example.engine.MultivariateAndRegressionEngine
@@ -64,11 +69,22 @@ import com.example.engine.SyntaxEngine
 import com.example.engine.TwoStepCriterion
 import com.example.engine.TwoStepDistance
 import com.example.engine.VariableSortCriterion
+import com.example.ui.dialogs.BinaryLogisticUiConfig
 import com.example.ui.dialogs.BivariateCorrUiConfig
+import com.example.ui.dialogs.CaseSummariesUiConfig
+import com.example.ui.dialogs.CurveEstimationUiConfig
+import com.example.ui.dialogs.DiscriminantAnalysisUiConfig
 import com.example.ui.dialogs.ExploreUiConfig
 import com.example.ui.dialogs.FactorAnalysisUiConfig
+import com.example.ui.dialogs.GeneralLoglinearUiConfig
+import com.example.ui.dialogs.GlmMultivariateUiConfig
+import com.example.ui.dialogs.HierarchicalClusterUiConfig
+import com.example.ui.dialogs.HiloglinearUiConfig
 import com.example.ui.dialogs.LinearRegressionUiConfig
+import com.example.ui.dialogs.MdsAlscalUiConfig
+import com.example.ui.dialogs.MeansSubgroupsUiConfig
 import com.example.ui.dialogs.ReliabilityUiConfig
+import com.example.ui.dialogs.RepeatedMeasuresUiConfig
 import com.example.export.ExportFormat
 import com.example.export.ExportOptions
 import com.example.export.ExportScope
@@ -139,6 +155,7 @@ sealed interface ActiveDialog {
     data object DatasetPathInfo : ActiveDialog
     data object LegalAgreementReview : ActiveDialog
     data object DatabaseWizard : ActiveDialog
+    data object CaseSummaries : ActiveDialog
     data object Frequencies : ActiveDialog
     data object Descriptives : ActiveDialog
     data object Explore : ActiveDialog
@@ -158,11 +175,14 @@ sealed interface ActiveDialog {
     data object BinaryLogistic : ActiveDialog
     data object MediationSobel : ActiveDialog
     data object NonlinearRegression : ActiveDialog
+    data object Hiloglinear : ActiveDialog
+    data class GeneralLoglinear(val isLogitMode: Boolean = false) : ActiveDialog
     data object DiscriminantAnalysis : ActiveDialog
     data object KMeansCluster : ActiveDialog
     data object TwoStepCluster : ActiveDialog
     data object FactorAnalysis : ActiveDialog
     data object ReliabilityAnalysis : ActiveDialog
+    data object MdsAlscal : ActiveDialog
     data object NpChiSquare : ActiveDialog
     data object NpBinomial : ActiveDialog
     data object NpRuns : ActiveDialog
@@ -713,6 +733,7 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
 
     fun openDialog(dialog: ActiveDialog) {
         val proc = when (dialog) {
+            ActiveDialog.CaseSummaries -> DialogProcedure.CASE_SUMMARIES
             ActiveDialog.Frequencies -> DialogProcedure.FREQUENCIES
             ActiveDialog.Descriptives -> DialogProcedure.DESCRIPTIVES
             ActiveDialog.Explore -> DialogProcedure.EXPLORE
@@ -732,11 +753,14 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
             ActiveDialog.BinaryLogistic -> DialogProcedure.REGRESSION_LOGISTIC
             ActiveDialog.MediationSobel -> DialogProcedure.MEDIATION_SOBEL
             ActiveDialog.NonlinearRegression -> DialogProcedure.REGRESSION_NONLINEAR
+            ActiveDialog.Hiloglinear -> DialogProcedure.LOGLINEAR_MODEL
+            is ActiveDialog.GeneralLoglinear -> if (dialog.isLogitMode) DialogProcedure.LOGLINEAR_LOGIT else DialogProcedure.LOGLINEAR_GENERAL
             ActiveDialog.DiscriminantAnalysis -> DialogProcedure.CLASSIFY_DISCRIMINANT
             ActiveDialog.KMeansCluster -> DialogProcedure.CLUSTER_KMEANS
             ActiveDialog.TwoStepCluster -> DialogProcedure.CLUSTER_TWOSTEP
             ActiveDialog.FactorAnalysis -> DialogProcedure.FACTOR_ANALYSIS
             ActiveDialog.ReliabilityAnalysis -> DialogProcedure.RELIABILITY_ANALYSIS
+            ActiveDialog.MdsAlscal -> DialogProcedure.MDS_ALSCAL
             ActiveDialog.NpChiSquare -> DialogProcedure.NONPARAM_CHI_SQUARE
             ActiveDialog.NpBinomial -> DialogProcedure.NONPARAM_BINOMIAL
             ActiveDialog.NpRuns -> DialogProcedure.NONPARAM_RUNS
@@ -797,6 +821,7 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
 
     fun openProcedure(proc: DialogProcedure) {
         val dlg = when (proc) {
+            DialogProcedure.CASE_SUMMARIES -> ActiveDialog.CaseSummaries
             DialogProcedure.FREQUENCIES -> ActiveDialog.Frequencies
             DialogProcedure.DESCRIPTIVES -> ActiveDialog.Descriptives
             DialogProcedure.EXPLORE -> ActiveDialog.Explore
@@ -819,12 +844,16 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
             DialogProcedure.REGRESSION_LOGISTIC -> ActiveDialog.BinaryLogistic
             DialogProcedure.MEDIATION_SOBEL -> ActiveDialog.MediationSobel
             DialogProcedure.REGRESSION_NONLINEAR -> ActiveDialog.NonlinearRegression
+            DialogProcedure.LOGLINEAR_MODEL -> ActiveDialog.Hiloglinear
+            DialogProcedure.LOGLINEAR_GENERAL -> ActiveDialog.GeneralLoglinear(isLogitMode = false)
+            DialogProcedure.LOGLINEAR_LOGIT -> ActiveDialog.GeneralLoglinear(isLogitMode = true)
             DialogProcedure.CLASSIFY_DISCRIMINANT -> ActiveDialog.DiscriminantAnalysis
             DialogProcedure.CLUSTER_KMEANS -> ActiveDialog.KMeansCluster
             DialogProcedure.HIERARCHICAL_CLUSTER -> ActiveDialog.HierarchicalCluster
             DialogProcedure.CLUSTER_TWOSTEP -> ActiveDialog.TwoStepCluster
             DialogProcedure.FACTOR_ANALYSIS -> ActiveDialog.FactorAnalysis
             DialogProcedure.RELIABILITY_ANALYSIS -> ActiveDialog.ReliabilityAnalysis
+            DialogProcedure.MDS_ALSCAL -> ActiveDialog.MdsAlscal
             DialogProcedure.NONPARAM_CHI_SQUARE -> ActiveDialog.NpChiSquare
             DialogProcedure.NONPARAM_BINOMIAL -> ActiveDialog.NpBinomial
             DialogProcedure.NONPARAM_RUNS -> ActiveDialog.NpRuns
@@ -2549,31 +2578,29 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runCompareMeansSubgroups(
-        depVars: List<String>,
-        groupVar: String,
-        alpha: Double,
-        includeAnova: Boolean,
-        includeLinearity: Boolean
-    ) {
+    fun runCompareMeansSubgroups(config: MeansSubgroupsUiConfig) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Running Means...") {
             val stats = buildList {
-                if (includeAnova || includeLinearity) add("ANOVA")
-                if (includeLinearity) add("LINEARITY")
+                if (config.includeAnova || config.includeLinearity) add("ANOVA")
+                if (config.includeLinearity) add("LINEARITY")
             }
             val statLine = if (stats.isNotEmpty()) "\n  /STATISTICS=${stats.joinToString(" ")}" else ""
-            val syn = "MEANS TABLES=${depVars.joinToString(" ")} BY $groupVar\n  /CELLS=MEAN COUNT STDDEV$statLine."
+            val layer2 = config.secondGroupVar?.takeIf { it.isNotBlank() }?.let { " BY $it" }.orEmpty()
+            val cells = config.selectedStats.ifEmpty { setOf("MEAN", "N", "STDDEV") }.joinToString(" ")
+            val syn = "MEANS TABLES=${config.depVars.joinToString(" ")} BY ${config.groupVar}$layer2\n  /CELLS=$cells$statLine."
             val sec = runInterruptible(computeDispatcher) {
                 InferentialAndScaleEngine.runCompareMeansSubgroups(
                     dataset = ds,
-                    depVarNames = depVars,
-                    groupVarName = groupVar,
-                    alpha = alpha,
-                    includeAnova = includeAnova,
-                    includeLinearity = includeLinearity,
+                    depVarNames = config.depVars,
+                    groupVarName = config.groupVar,
+                    alpha = config.alpha,
+                    includeAnova = config.includeAnova,
+                    includeLinearity = config.includeLinearity,
                     options = opts,
-                    syntaxUsed = syn
+                    syntaxUsed = syn,
+                    secondGroupVarName = config.secondGroupVar,
+                    selectedStats = config.selectedStats
                 )
             }
             appendOutputSection(sec, "Means comparison completed")
@@ -2622,28 +2649,35 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runGlmMultivariate(
-        depVars: List<String>,
-        factorVar: String,
-        alpha: Double? = null,
-        includeDescriptives: Boolean = true,
-        includeEffectSize: Boolean = true,
-        includeObservedPower: Boolean = true,
-        includeHomogeneity: Boolean = true
-    ) {
+    fun runGlmMultivariate(config: GlmMultivariateUiConfig) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
-        runBusyWork("Running GLM MANOVA...") {
-            val syn = "GLM ${depVars.joinToString(" ")} BY $factorVar /METHOD=SSTYPE(3) /PRINT=ETASQ."
+        runBusyWork("Running GLM MANOVA / MANCOVA...") {
+            val byClause = if (config.fixedFactors.isNotEmpty()) " BY ${config.fixedFactors.joinToString(" ")}" else ""
+            val withClause = if (config.covariates.isNotEmpty()) " WITH ${config.covariates.joinToString(" ")}" else ""
+            val printToks = buildList {
+                if (config.includeDescriptives) add("DESCRIPTIVE")
+                if (config.includeEffectSize) add("ETASQ")
+                if (config.includeObservedPower) add("OPOWER")
+                if (config.includeHomogeneity) add("HOMOGENEITY")
+                if (config.includeParameterEstimates) add("PARAMETER")
+            }.joinToString(" ")
+            val emLine = if (config.includeEmMeans && config.fixedFactors.isNotEmpty()) {
+                "\n  /EMMEANS=TABLES(${config.fixedFactors.first()}) COMPARE ADJ(BONFERRONI)"
+            } else ""
+            val syn = "GLM ${config.depVars.joinToString(" ")}$byClause$withClause\n  /METHOD=SSTYPE(3)\n  /PRINT=$printToks$emLine\n  /CRITERIA=ALPHA(${formatCleanDecimal(config.alpha, 3)})."
             val sec = runInterruptible(computeDispatcher) {
                 ClusterAndGlmEngine.runGlmMultivariate(
                     dataset = ds,
-                    depVars = depVars,
-                    factorVarName = factorVar,
-                    alpha = alpha,
-                    includeDescriptives = includeDescriptives,
-                    includeEffectSize = includeEffectSize,
-                    includeObservedPower = includeObservedPower,
-                    includeHomogeneity = includeHomogeneity,
+                    depVars = config.depVars,
+                    fixedFactors = config.fixedFactors,
+                    covariates = config.covariates,
+                    alpha = config.alpha,
+                    includeDescriptives = config.includeDescriptives,
+                    includeEffectSize = config.includeEffectSize,
+                    includeObservedPower = config.includeObservedPower,
+                    includeHomogeneity = config.includeHomogeneity,
+                    includeParameterEstimates = config.includeParameterEstimates,
+                    includeEmMeans = config.includeEmMeans,
                     options = opts,
                     syntaxUsed = syn
                 )
@@ -2652,33 +2686,34 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runRepeatedMeasuresAnova(
-        withinName: String,
-        withinVars: List<String>,
-        betweenVar: String?,
-        alpha: Double? = null,
-        includeDescriptives: Boolean = true,
-        includeEffectSize: Boolean = true,
-        includeObservedPower: Boolean = true,
-        includePairwiseBonferroni: Boolean = false
-    ) {
+    fun runRepeatedMeasuresAnova(config: RepeatedMeasuresUiConfig) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Running Repeated Measures ANOVA...") {
-            val by = if (betweenVar != null) " BY $betweenVar" else ""
-            val syn = "GLM ${withinVars.joinToString(" ")}$by /WSFACTOR=$withinName ${withinVars.size}."
+            val byClause = config.betweenFactorName?.takeIf { it.isNotBlank() }?.let { " BY $it" }.orEmpty()
+            val withClause = if (config.covariateNames.isNotEmpty()) " WITH ${config.covariateNames.joinToString(" ")}" else ""
+            val ws2 = config.secondWithinFactorName?.takeIf { it.isNotBlank() && config.secondWithinLevels >= 2 }
+                ?.let { "${it}(${config.secondWithinLevels}) " }.orEmpty()
+            val ws1Levels = if (ws2.isNotEmpty() && config.secondWithinLevels >= 2) {
+                (config.withinVars.size / config.secondWithinLevels).coerceAtLeast(2)
+            } else config.withinVars.size
+            val syn = "GLM ${config.withinVars.joinToString(" ")}$byClause$withClause\n  /WSFACTOR=${config.withinFactorName} $ws1Levels $ws2 Polynomial\n  /CRITERIA=ALPHA(${formatCleanDecimal(config.alpha, 3)})."
             val sec = runInterruptible(computeDispatcher) {
                 ClusterAndGlmEngine.runRepeatedMeasuresAnova(
                     dataset = ds,
-                    withinFactorName = withinName,
-                    withinVars = withinVars,
-                    betweenFactorName = betweenVar,
-                    alpha = alpha,
-                    includeDescriptives = includeDescriptives,
-                    includeEffectSize = includeEffectSize,
-                    includeObservedPower = includeObservedPower,
-                    includePairwiseBonferroni = includePairwiseBonferroni,
+                    withinFactorName = config.withinFactorName,
+                    withinVars = config.withinVars,
+                    betweenFactorName = config.betweenFactorName,
+                    alpha = config.alpha,
+                    includeDescriptives = config.includeDescriptives,
+                    includeEffectSize = config.includeEffectSize,
+                    includeObservedPower = config.includeObservedPower,
+                    includePairwiseBonferroni = config.includePairwiseBonferroni,
                     options = opts,
-                    syntaxUsed = syn
+                    syntaxUsed = syn,
+                    secondWithinFactorName = config.secondWithinFactorName,
+                    secondWithinLevels = config.secondWithinLevels,
+                    covariateNames = config.covariateNames,
+                    includeWithinContrasts = config.includeWithinContrasts
                 )
             }
             appendOutputSection(sec, "Repeated Measures ANOVA completed")
@@ -2689,8 +2724,9 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Computing Correlations...") {
             val coefToks = config.coefficients.joinToString(" ") { it.name }
+            val withClause = if (config.withVars.isNotEmpty()) " WITH ${config.withVars.joinToString(" ")}" else ""
             val syn = buildString {
-                append("CORRELATIONS /VARIABLES=${config.vars.joinToString(" ")}")
+                append("CORRELATIONS /VARIABLES=${config.vars.joinToString(" ")}$withClause")
                 if (coefToks.isNotBlank()) append("\n  /PRINT=${if (config.twoTailed) "TWOTAIL" else "ONETAIL"} ${if (config.flagSignificant) "SIG" else "NOSIG"} $coefToks")
                 if (config.showLowerTriangleOnly) append(" LOWER")
                 if (!config.showDiagonal) append(" NODIAG")
@@ -2715,7 +2751,8 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
                     pearsonBiasAdjustment = config.pearsonBiasAdjustment,
                     spearmanCiMethod = config.spearmanCiMethod,
                     options = opts,
-                    syntaxUsed = syn
+                    syntaxUsed = syn,
+                    withVarNames = config.withVars
                 )
             }
             appendOutputSection(sec, "Bivariate Correlation completed")
@@ -2836,38 +2873,43 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runBinaryLogistic(
-        depVar: String,
-        covariates: List<String>,
-        categoricals: List<String>,
-        method: LogisticMethod,
-        entryAlpha: Double,
-        removalAlpha: Double,
-        cutoff: Double,
-        confidenceLevel: Double,
-        includeHosmerLemeshow: Boolean,
-        savePredProb: Boolean,
-        savePredGroup: Boolean
-    ) {
+    fun runBinaryLogistic(config: BinaryLogisticUiConfig) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Fitting Binary Logistic Regression...") {
-            val syn = "LOGISTIC REGRESSION VARIABLES $depVar\n  /METHOD=${method.syntaxKeyword} ${covariates.joinToString(" ")}\n  /CRITERIA=PIN($entryAlpha) POUT($removalAlpha) CUT($cutoff)."
+            val catPart = if (config.categoricals.isNotEmpty()) {
+                val cType = if (config.deviationContrast) "DEVIATION" else "INDICATOR"
+                val ref = if (config.referenceFirst) "(first)" else "(last)"
+                "\n  /CATEGORICAL=${config.categoricals.joinToString(" ")}\n  /CONTRAST (${config.categoricals.first()})=$cType$ref"
+            } else ""
+            val selPart = if (!config.selectionVarName.isNullOrBlank() && !config.selectionValue.isNullOrBlank()) {
+                "\n  /SELECT=${config.selectionVarName} EQ ${config.selectionValue}"
+            } else ""
+            val syn = "LOGISTIC REGRESSION VARIABLES ${config.depVar}$selPart\n  /METHOD=${config.method.syntaxKeyword} ${config.covariates.joinToString(" ")}$catPart\n  /CRITERIA=PIN(${config.entryAlpha}) POUT(${config.removalAlpha}) CUT(${config.cutoff})."
             val res = runInterruptible(computeDispatcher) {
                 PsychStatsAdvancedEngine.runBinaryLogisticRegression(
                     dataset = ds,
-                    depVarName = depVar,
-                    covariateNames = covariates,
-                    categoricalNames = categoricals,
-                    method = method,
-                    entryAlpha = entryAlpha,
-                    removalAlpha = removalAlpha,
-                    cutoff = cutoff,
-                    confidenceLevel = confidenceLevel,
-                    includeHosmerLemeshow = includeHosmerLemeshow,
-                    savePredProb = savePredProb,
-                    savePredGroup = savePredGroup,
+                    depVarName = config.depVar,
+                    covariateNames = config.covariates,
+                    categoricalNames = config.categoricals,
+                    method = config.method,
+                    entryAlpha = config.entryAlpha,
+                    removalAlpha = config.removalAlpha,
+                    cutoff = config.cutoff,
+                    confidenceLevel = config.confidenceLevel,
+                    includeHosmerLemeshow = config.includeHosmerLemeshow,
+                    savePredProb = config.savePredProb,
+                    savePredGroup = config.savePredGroup,
                     options = opts,
-                    syntaxUsed = syn
+                    syntaxUsed = syn,
+                    deviationContrast = config.deviationContrast,
+                    referenceFirst = config.referenceFirst,
+                    selectionVarName = config.selectionVarName,
+                    selectionValue = config.selectionValue,
+                    includeCorrelationsOfEstimates = config.includeCorrelationsOfEstimates,
+                    includeCasewiseResiduals = config.includeCasewiseResiduals,
+                    outlierStdCut = config.outlierStdCut,
+                    includeClassificationPlot = config.includeClassificationPlot,
+                    saveResiduals = config.saveResiduals
                 )
             }
             res.updatedDataset?.let { updateDataset(it, "Saved Logistic predictions") }
@@ -2875,45 +2917,43 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runDiscriminantAnalysis(
-        groupVar: String,
-        groupMin: Double?,
-        groupMax: Double?,
-        indepVars: List<String>,
-        priorsEqual: Boolean,
-        includeDescriptives: Boolean,
-        includeAnova: Boolean,
-        includeBoxM: Boolean,
-        includeStructureMatrix: Boolean,
-        includeFisherCoeffs: Boolean,
-        leaveOneOutCrossVal: Boolean,
-        saveDiscScores: Boolean,
-        savePredGroup: Boolean,
-        alpha: Double
-    ) {
+    fun runDiscriminantAnalysis(config: DiscriminantAnalysisUiConfig) {
         val ds = _uiState.value.dataset; val opts = _uiState.value.options; closeDialog()
         runBusyWork("Running Discriminant Function Analysis...") {
-            val rangeStr = if (groupMin != null && groupMax != null) "(${groupMin.toInt()} ${groupMax.toInt()})" else "(1 3)"
-            val syn = "DISCRIMINANT\n  /GROUPS=$groupVar$rangeStr\n  /VARIABLES=${indepVars.joinToString(" ")}\n  /PRIORS=${if (priorsEqual) "EQUAL" else "SIZE"}."
+            val rangeStr = if (config.groupMin != null && config.groupMax != null) "(${config.groupMin.toInt()} ${config.groupMax.toInt()})" else "(1 3)"
+            val selPart = if (!config.selectionVarName.isNullOrBlank() && !config.selectionValue.isNullOrBlank()) {
+                "\n  /SELECT=${config.selectionVarName}(${config.selectionValue})"
+            } else ""
+            val methodPart = if (config.useStepwiseWilks) "\n  /METHOD=WILKS /FIN=${config.fEntry} /FOUT=${config.fRemoval}" else ""
+            val syn = "DISCRIMINANT\n  /GROUPS=${config.groupVar}$rangeStr$selPart\n  /VARIABLES=${config.indepVars.joinToString(" ")}$methodPart\n  /PRIORS=${if (config.priorsEqual) "EQUAL" else "SIZE"}."
             val res = runInterruptible(computeDispatcher) {
                 PsychStatsAdvancedEngine.runDiscriminantAnalysis(
                     dataset = ds,
-                    groupVarName = groupVar,
-                    groupMin = groupMin,
-                    groupMax = groupMax,
-                    independentVars = indepVars,
-                    priorsEqual = priorsEqual,
-                    includeDescriptives = includeDescriptives,
-                    includeAnova = includeAnova,
-                    includeBoxM = includeBoxM,
-                    includeStructureMatrix = includeStructureMatrix,
-                    includeFisherCoeffs = includeFisherCoeffs,
-                    leaveOneOutCrossVal = leaveOneOutCrossVal,
-                    saveDiscScores = saveDiscScores,
-                    savePredGroup = savePredGroup,
-                    alpha = alpha,
+                    groupVarName = config.groupVar,
+                    groupMin = config.groupMin,
+                    groupMax = config.groupMax,
+                    independentVars = config.indepVars,
+                    priorsEqual = config.priorsEqual,
+                    includeDescriptives = config.includeDescriptives,
+                    includeAnova = config.includeAnova,
+                    includeBoxM = config.includeBoxM,
+                    includeStructureMatrix = config.includeStructureMatrix,
+                    includeFisherCoeffs = config.includeFisherCoeffs,
+                    leaveOneOutCrossVal = config.leaveOneOutCrossVal,
+                    saveDiscScores = config.saveDiscScores,
+                    savePredGroup = config.savePredGroup,
+                    alpha = config.alpha,
                     options = opts,
-                    syntaxUsed = syn
+                    syntaxUsed = syn,
+                    useStepwiseWilks = config.useStepwiseWilks,
+                    fEntry = config.fEntry,
+                    fRemoval = config.fRemoval,
+                    selectionVarName = config.selectionVarName,
+                    selectionValue = config.selectionValue,
+                    includeUnstandardizedCoeffs = config.includeUnstandardizedCoeffs,
+                    includeSeparateGroupCov = config.includeSeparateGroupCov,
+                    includeCasewiseStats = config.includeCasewiseStats,
+                    includeCombinedPlot = config.includeCombinedPlot
                 )
             }
             res.updatedDataset?.let { updateDataset(it, "Saved Discriminant scores/class") }
@@ -4254,61 +4294,213 @@ class StatLabViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun runCurveEstimation(
-        depVarName: String,
-        indepVarName: String?,
-        models: Set<CurveModelType>,
-        includePlot: Boolean
-    ) {
+    fun runCurveEstimation(config: CurveEstimationUiConfig) {
         val ds = _uiState.value.dataset
         val opts = _uiState.value.options
         closeDialog()
         runBusyWork("Estimating Regression Curves...") {
-            val withPart = indepVarName?.let { " WITH $it" }.orEmpty()
-            val syn = "CURVEFIT /VARIABLES=$depVarName$withPart /MODEL=${models.joinToString(" ") { it.name }}."
-            val sec = runInterruptible(computeDispatcher) {
-                ExtendedProceduresEngine.runCurveEstimation(
+            val withPart = config.indepVarName?.let { " WITH $it" }.orEmpty()
+            val constPart = if (config.includeConstant) "" else " /CONSTANT=NO"
+            val anovaPart = if (config.displayAnovaTable) " /PRINT=ANOVA" else ""
+            val saveToks = buildList {
+                if (config.savePredicted) add("PRED")
+                if (config.saveResiduals) add("RESID")
+            }.joinToString(" ")
+            val savePart = if (saveToks.isNotEmpty()) " /SAVE=$saveToks" else ""
+            val syn = "CURVEFIT /VARIABLES=${config.depVarName}$withPart /MODEL=${config.models.joinToString(" ") { it.name }}$constPart$anovaPart$savePart."
+            val res = runInterruptible(computeDispatcher) {
+                ExtendedProceduresEngine.runCurveEstimationWithSave(
                     dataset = ds,
-                    depVarName = depVarName,
-                    indepVarName = indepVarName,
-                    models = models,
-                    includePlot = includePlot,
+                    depVarName = config.depVarName,
+                    indepVarName = config.indepVarName,
+                    models = config.models,
+                    includePlot = config.includePlot,
                     options = opts,
-                    syntaxUsed = syn
+                    syntaxUsed = syn,
+                    includeConstant = config.includeConstant,
+                    displayAnovaTable = config.displayAnovaTable,
+                    savePredicted = config.savePredicted,
+                    saveResiduals = config.saveResiduals
                 )
             }
-            appendOutputSection(sec, "Curve Estimation completed")
+            res.updatedDataset?.let { updateDataset(it, "Saved Curve Estimation variables") }
+            appendOutputSection(res.section, "Curve Estimation completed")
         }
     }
 
-    fun runHierarchicalCluster(
-        varNames: List<String>,
-        numClusters: Int,
-        linkage: HierarchicalLinkage,
-        distance: HierarchicalDistance,
-        standardizeZ: Boolean,
-        saveClusterMembership: Boolean
-    ) {
+    fun runHierarchicalCluster(config: HierarchicalClusterUiConfig) {
         val ds = _uiState.value.dataset
         val opts = _uiState.value.options
         closeDialog()
         runBusyWork("Running Hierarchical Cluster...") {
-            val syn = "CLUSTER ${varNames.joinToString(" ")} /METHOD=${linkage.name} /MEASURE=${distance.name}."
+            val clusterPart = if (config.clusterVariables) " /CLUSTER=VARIABLES" else " /CLUSTER=CASES"
+            val idPart = config.labelCasesVar?.let { " /ID=$it" }.orEmpty()
+            val savePart = if (config.saveClusterMembership) {
+                val rangeStr = config.maxClustersRange?.let { "${config.numClusters},$it" } ?: "${config.numClusters}"
+                " /SAVE=CLUSTER($rangeStr)"
+            } else ""
+            val syn = "CLUSTER ${config.varNames.joinToString(" ")}$clusterPart$idPart /METHOD=${config.linkage.name} /MEASURE=${config.distance.name}$savePart."
             val res = runInterruptible(computeDispatcher) {
                 ExtendedProceduresEngine.runHierarchicalCluster(
                     dataset = ds,
-                    varNames = varNames,
-                    numClusters = numClusters,
-                    linkage = linkage,
-                    distance = distance,
-                    standardizeZ = standardizeZ,
-                    saveClusterMembership = saveClusterMembership,
+                    varNames = config.varNames,
+                    numClusters = config.numClusters,
+                    linkage = config.linkage,
+                    distance = config.distance,
+                    standardizeZ = config.transformMode == HierarchicalTransform.Z_SCORES,
+                    saveClusterMembership = config.saveClusterMembership,
                     options = opts,
-                    syntaxUsed = syn
+                    syntaxUsed = syn,
+                    clusterVariables = config.clusterVariables,
+                    labelCasesVar = config.labelCasesVar,
+                    transformMode = config.transformMode,
+                    maxClustersRange = config.maxClustersRange,
+                    includeDendrogram = config.includeDendrogram,
+                    includeIcicle = config.includeIcicle
                 )
             }
             res.updatedDataset?.let { updateDataset(it, "Saved Hierarchical Cluster membership") }
             appendOutputSection(res.section, "Hierarchical Cluster completed")
+        }
+    }
+
+    fun runCaseSummaries(config: CaseSummariesUiConfig) {
+        val ds = _uiState.value.dataset
+        val opts = _uiState.value.options
+        closeDialog()
+        runBusyWork("Summarizing Cases...") {
+            val byClause = if (config.groupingVarNames.isNotEmpty()) " BY ${config.groupingVarNames.joinToString(" ")}" else ""
+            val fmt = buildList {
+                if (config.displayCases) add("LIST") else add("NOLIST")
+                if (config.limitCases) add("LIMIT(${config.maxCasesLimit})")
+                if (config.showOnlyValidCases) add("VALIDLIST")
+                if (!config.showCaseNumbers) add("NOCASENUM")
+            }.joinToString(" ")
+            val cells = config.selectedStats.ifEmpty { setOf(CaseSummaryStat.N, CaseSummaryStat.MEAN) }
+                .joinToString(" ") { it.syntaxKeyword }
+            val syn = "SUMMARIZE\n  /TABLES=${config.varNames.joinToString(" ")}$byClause\n  /FORMAT=$fmt\n  /CELLS=$cells."
+            val sec = runInterruptible(computeDispatcher) {
+                CaseSummaryAndMdsEngine.runCaseSummaries(
+                    dataset = ds,
+                    varNames = config.varNames,
+                    groupingVarNames = config.groupingVarNames,
+                    displayCases = config.displayCases,
+                    limitCases = config.limitCases,
+                    maxCasesLimit = config.maxCasesLimit,
+                    showOnlyValidCases = config.showOnlyValidCases,
+                    showCaseNumbers = config.showCaseNumbers,
+                    selectedStats = config.selectedStats,
+                    options = opts,
+                    syntaxUsed = syn
+                )
+            }
+            appendOutputSection(sec, "Case Summaries completed")
+        }
+    }
+
+    fun runMdsAlscal(config: MdsAlscalUiConfig) {
+        val ds = _uiState.value.dataset
+        val opts = _uiState.value.options
+        closeDialog()
+        runBusyWork("Running Multidimensional Scaling (ALSCAL)...") {
+            val measLine = if (config.distanceMode == MdsDistanceMode.CREATE_FROM_DATA) {
+                "\n  /MEASURE=${config.createMeasure.syntaxKeyword}(${if (config.createBetweenVariables) "VARIABLES" else "CASES"})"
+            } else ""
+            val syn = "ALSCAL\n  /VARIABLES=${config.varNames.joinToString(" ")}\n  /SHAPE=${config.shape.syntaxKeyword}\n  /LEVEL=${config.level.syntaxKeyword}\n  /CONDITION=${config.conditionality.syntaxKeyword}$measLine\n  /CRITERIA=CONVERGE(${config.sStressConvergence}) STRESSMIN(${config.minSStress}) ITER(${config.maxIterations}) DIM(${config.minDimensions},${config.maxDimensions})."
+            val sec = runInterruptible(computeDispatcher) {
+                CaseSummaryAndMdsEngine.runMdsAlscal(
+                    dataset = ds,
+                    varNames = config.varNames,
+                    distanceMode = config.distanceMode,
+                    shape = config.shape,
+                    level = config.level,
+                    conditionality = config.conditionality,
+                    createMeasure = config.createMeasure,
+                    transformValues = config.transformValues,
+                    createBetweenVariables = config.createBetweenVariables,
+                    minkP = config.minkP,
+                    minDimensions = config.minDimensions,
+                    maxDimensions = config.maxDimensions,
+                    sStressConvergence = config.sStressConvergence,
+                    minSStress = config.minSStress,
+                    maxIterations = config.maxIterations,
+                    includeGroupPlot = config.includeGroupPlot,
+                    includeDataMatrix = config.includeDataMatrix,
+                    includeModelSummary = config.includeModelSummary,
+                    options = opts,
+                    syntaxUsed = syn
+                )
+            }
+            appendOutputSection(sec, "Multidimensional Scaling (ALSCAL) completed")
+        }
+    }
+
+    fun runHiloglinear(config: HiloglinearUiConfig) {
+        val ds = _uiState.value.dataset
+        val opts = _uiState.value.options
+        closeDialog()
+        runBusyWork("Running Hierarchical Loglinear Analysis...") {
+            val facClause = config.factorVarNames.joinToString(" ") { fn ->
+                val b = config.factorBounds[fn]
+                if (b != null && (b.first != null || b.second != null)) {
+                    "$fn(${b.first?.toInt() ?: 1} ${b.second?.toInt() ?: 2})"
+                } else fn
+            }
+            val syn = "HILOGLINEAR $facClause\n  /METHOD=${config.modelBuilding.syntaxKeyword}\n  /CRITERIA MAXSTEPS(${config.maxSteps}) P(${config.pRemoval}) ITERATE(${config.maxIterations}) DELTA(${config.deltaForSaturated})\n  /DESIGN."
+            val sec = runInterruptible(computeDispatcher) {
+                LogLinearEngine.runHiloglinear(
+                    dataset = ds,
+                    factorVarNames = config.factorVarNames,
+                    factorBounds = config.factorBounds,
+                    modelBuilding = config.modelBuilding,
+                    designScope = config.designScope,
+                    pRemoval = config.pRemoval,
+                    maxSteps = config.maxSteps,
+                    maxIterations = config.maxIterations,
+                    deltaForSaturated = config.deltaForSaturated,
+                    showFrequencies = config.showFrequencies,
+                    showResiduals = config.showResiduals,
+                    showParameters = config.showParameters,
+                    showAssociationTable = config.showAssociationTable,
+                    options = opts,
+                    syntaxUsed = syn
+                )
+            }
+            appendOutputSection(sec, "Hierarchical Loglinear completed")
+        }
+    }
+
+    fun runGeneralLoglinear(config: GeneralLoglinearUiConfig) {
+        val ds = _uiState.value.dataset
+        val opts = _uiState.value.options
+        closeDialog()
+        runBusyWork(if (config.isLogitMode) "Running Logit Loglinear Analysis..." else "Running General Loglinear Analysis...") {
+            val cmd = if (config.isLogitMode) "LOGIT" else "GENLOG"
+            val headVars = if (config.isLogitMode) "${config.dependentVarName} BY ${config.factorVarNames.joinToString(" ")}" else config.factorVarNames.joinToString(" ")
+            val withPart = if (config.covariateVarNames.isNotEmpty()) " WITH ${config.covariateVarNames.joinToString(" ")}" else ""
+            val syn = "$cmd $headVars$withPart\n  /MODEL=${config.distribution.syntaxKeyword}\n  /CRITERIA=CIN(${(config.confidenceLevel * 100.0).toInt()})\n  /DESIGN."
+            val res = runInterruptible(computeDispatcher) {
+                LogLinearEngine.runGeneralOrLogitLoglinear(
+                    dataset = ds,
+                    isLogitMode = config.isLogitMode,
+                    dependentVarName = config.dependentVarName,
+                    factorVarNames = config.factorVarNames,
+                    covariateVarNames = config.covariateVarNames,
+                    distribution = config.distribution,
+                    modelScope = config.modelScope,
+                    confidenceLevel = config.confidenceLevel,
+                    showFrequencies = config.showFrequencies,
+                    showResiduals = config.showResiduals,
+                    showEstimates = config.showEstimates,
+                    includeNormalQQPlot = config.includeNormalQQPlot,
+                    includeDetrendedQQPlot = config.includeDetrendedQQPlot,
+                    saveResiduals = config.saveResiduals,
+                    options = opts,
+                    syntaxUsed = syn
+                )
+            }
+            res.updatedDataset?.let { updateDataset(it, "Saved Loglinear residuals") }
+            appendOutputSection(res.section, if (config.isLogitMode) "Logit Loglinear completed" else "General Loglinear completed")
         }
     }
 

@@ -94,8 +94,12 @@ fun ChartBuilderDialog(
     var activeDropZone by remember { mutableIntStateOf(0) } // 0 = X, 1 = Y, 2 = Cluster
     var tempMeasures by remember { mutableStateOf<Map<String, MeasurementLevel>>(emptyMap()) }
 
-    var statistic by remember { mutableStateOf(ChartStatistic.COUNT) }
-    var errorBarType by remember { mutableStateOf(ErrorBarType.NONE) }
+    var statistic by remember(initialChartType) {
+        mutableStateOf(if (initialChartType == ChartType.ERROR_BAR) ChartStatistic.MEAN else ChartStatistic.COUNT)
+    }
+    var errorBarType by remember(initialChartType) {
+        mutableStateOf(if (initialChartType == ChartType.ERROR_BAR) ErrorBarType.CI_95 else ErrorBarType.NONE)
+    }
     var showNormalCurve by remember { mutableStateOf(true) }
 
     var enableTitle1 by remember { mutableStateOf(false) }
@@ -213,7 +217,7 @@ fun ChartBuilderDialog(
                         onTap = { activeDropZone = 1; bottomTab = 1 },
                         onClear = { yVar = null; statistic = ChartStatistic.COUNT }
                     )
-                    if (selectedType in listOf(ChartType.CLUSTERED_BAR, ChartType.STACKED_BAR, ChartType.LINE, ChartType.SCATTER)) {
+                    if (selectedType in listOf(ChartType.CLUSTERED_BAR, ChartType.STACKED_BAR, ChartType.ERROR_BAR, ChartType.LINE, ChartType.SCATTER)) {
                         DropZoneBox(
                             label = "Cluster / Color?",
                             value = clusterVar,
@@ -271,7 +275,8 @@ fun ChartBuilderDialog(
                             ChartType.QQ_PLOT,
                             ChartType.SCREE_PLOT,
                             ChartType.KAPLAN_MEIER,
-                            ChartType.PATH_DIAGRAM
+                            ChartType.PATH_DIAGRAM,
+                            ChartType.DENDROGRAM
                         )
                     }
                 }
@@ -312,7 +317,13 @@ fun ChartBuilderDialog(
                             modifier = Modifier
                                 .width(130.dp)
                                 .border(if (isSel) 2.dp else 1.dp, if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
-                                .clickable { selectedType = ct }
+                                .clickable {
+                                    selectedType = ct
+                                    if (ct == ChartType.ERROR_BAR) {
+                                        if (errorBarType == ErrorBarType.NONE) errorBarType = ErrorBarType.CI_95
+                                        if (statistic == ChartStatistic.COUNT) statistic = ChartStatistic.MEAN
+                                    }
+                                }
                         ) {
                             Column(
                                 modifier = Modifier.padding(10.dp),

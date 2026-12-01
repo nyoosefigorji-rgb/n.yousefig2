@@ -664,51 +664,132 @@ fun OneWayAnovaDialog(
     }
 }
 
+data class GlmMultivariateUiConfig(
+    val depVars: List<String>,
+    val fixedFactors: List<String>,
+    val covariates: List<String> = emptyList(),
+    val alpha: Double = 0.05,
+    val includeDescriptives: Boolean = true,
+    val includeEffectSize: Boolean = true,
+    val includeObservedPower: Boolean = true,
+    val includeHomogeneity: Boolean = true,
+    val includeParameterEstimates: Boolean = false,
+    val includeEmMeans: Boolean = false
+)
+
+data class RepeatedMeasuresUiConfig(
+    val withinFactorName: String,
+    val withinVars: List<String>,
+    val betweenFactorName: String? = null,
+    val secondWithinFactorName: String? = null,
+    val secondWithinLevels: Int = 0,
+    val covariateNames: List<String> = emptyList(),
+    val alpha: Double = 0.05,
+    val includeDescriptives: Boolean = true,
+    val includeEffectSize: Boolean = true,
+    val includeObservedPower: Boolean = true,
+    val includePairwiseBonferroni: Boolean = true,
+    val includeWithinContrasts: Boolean = false
+)
+
+data class MeansSubgroupsUiConfig(
+    val depVars: List<String>,
+    val groupVar: String,
+    val secondGroupVar: String? = null,
+    val alpha: Double = 0.05,
+    val includeAnova: Boolean = true,
+    val includeLinearity: Boolean = false,
+    val selectedStats: Set<String> = setOf("MEAN", "N", "STDDEV", "MEDIAN", "MIN", "MAX")
+)
+
 @Composable
 fun GlmMultivariateDialog(
     dataset: Dataset,
     options: AppOptions,
     onDismiss: () -> Unit,
-    onRun: (List<String>, String, Double, Boolean, Boolean, Boolean, Boolean) -> Unit,
+    onRun: (GlmMultivariateUiConfig) -> Unit,
     onPasteSyntax: (String) -> Unit
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
     var depVars by remember { mutableStateOf(listOf<String>()) }
-    var factorVar by remember { mutableStateOf<String?>(null) }
+    var fixedFactors by remember { mutableStateOf(listOf<String>()) }
+    var covariates by remember { mutableStateOf(listOf<String>()) }
     var alpha by remember(options.defaultAlpha) { mutableStateOf(options.defaultAlpha) }
     var incDesc by remember { mutableStateOf(true) }
     var incEta by remember { mutableStateOf(true) }
     var incPower by remember { mutableStateOf(true) }
     var incHom by remember { mutableStateOf(true) }
+    var incParamEst by remember { mutableStateOf(false) }
+    var incEmMeans by remember { mutableStateOf(false) }
     var showOptions by remember { mutableStateOf(false) }
 
     SpssDialogShell(
-        title = "GLM Multivariate (MANOVA)",
+        title = "GLM Multivariate (MANOVA / MANCOVA)",
         subtitle = "Analyze > General Linear Model > Multivariate...",
         onDismiss = onDismiss,
-        okEnabled = depVars.size >= 2 && factorVar != null,
-        onOk = { onRun(depVars, factorVar!!, alpha, incDesc, incEta, incPower, incHom) },
+        okEnabled = depVars.size >= 2 && (fixedFactors.isNotEmpty() || covariates.isNotEmpty()),
+        onOk = {
+            onRun(
+                GlmMultivariateUiConfig(
+                    depVars = depVars,
+                    fixedFactors = fixedFactors,
+                    covariates = covariates,
+                    alpha = alpha,
+                    includeDescriptives = incDesc,
+                    includeEffectSize = incEta,
+                    includeObservedPower = incPower,
+                    includeHomogeneity = incHom,
+                    includeParameterEstimates = incParamEst,
+                    includeEmMeans = incEmMeans
+                )
+            )
+        },
         onPaste = {
+            val byClause = if (fixedFactors.isNotEmpty()) " BY ${fixedFactors.joinToString(" ")}" else ""
+            val withClause = if (covariates.isNotEmpty()) " WITH ${covariates.joinToString(" ")}" else ""
+            val printToks = buildList {
+                if (incDesc) add("DESCRIPTIVE")
+                if (incEta) add("ETASQ")
+                if (incPower) add("OPOWER")
+                if (incHom) add("HOMOGENEITY")
+                if (incParamEst) add("PARAMETER")
+            }.joinToString(" ")
+            val emLine = if (incEmMeans && fixedFactors.isNotEmpty()) "\n  /EMMEANS=TABLES(${fixedFactors.first()})" else ""
             onPasteSyntax(
-                "GLM ${depVars.joinToString(" ")} BY $factorVar\n  /METHOD=SSTYPE(3)\n  /PRINT=ETASQ OPOWER HOMOGENEITY\n  /CRITERIA=ALPHA(${String.format(Locale.US, "%.3f", alpha)})\n  /DESIGN=$factorVar."
+                "GLM ${depVars.joinToString(" ")}$byClause$withClause\n  /METHOD=SSTYPE(3)\n  /PRINT=$printToks$emLine\n  /CRITERIA=ALPHA(${String.format(Locale.US, "%.3f", alpha)})."
             )
         },
         onReset = {
-            depVars = emptyList(); factorVar = null
+            depVars = emptyList(); fixedFactors = emptyList(); covariates = emptyList()
             alpha = options.defaultAlpha; incDesc = true; incEta = true; incPower = true; incHom = true
+            incParamEst = false; incEmMeans = false
         }
     ) {
-        Text("Select at least 2 Dependent Variables and 1 Fixed Factor:", style = MaterialTheme.typography.bodySmall)
+        Text("Select >=2 Dependent Variables and Fixed Factor(s) / Covariate(s):", style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(6.dp))
         MultiVariableTransferBox(
-            availableVariables = numVars,
+            availableVariables = numVars.filterNot { it.name in fixedFactors || it.name in covariates },
             selectedNames = depVars,
             targetTitle = "Dependent Variables (>=2):",
             onAdd = { depVars = depVars + it },
             onRemove = { depVars = depVars - it }
         )
         Spacer(Modifier.height(8.dp))
-        SingleVariableSelector("Fixed Factor:", dataset.variables.filterNot { it.name in depVars }, factorVar) { factorVar = it }
+        MultiVariableTransferBox(
+            availableVariables = dataset.variables.filterNot { it.name in depVars || it.name in covariates },
+            selectedNames = fixedFactors,
+            targetTitle = "Fixed Factor(s):",
+            onAdd = { fixedFactors = fixedFactors + it },
+            onRemove = { fixedFactors = fixedFactors - it }
+        )
+        Spacer(Modifier.height(8.dp))
+        MultiVariableTransferBox(
+            availableVariables = numVars.filterNot { it.name in depVars || it.name in fixedFactors },
+            selectedNames = covariates,
+            targetTitle = "Covariate(s) (MANCOVA, optional):",
+            onAdd = { covariates = covariates + it },
+            onRemove = { covariates = covariates - it }
+        )
         Spacer(Modifier.height(8.dp))
         SpssSubDialogButton(
             label = "Options...",
@@ -725,15 +806,20 @@ fun GlmMultivariateDialog(
         var dEta by remember(incEta) { mutableStateOf(incEta) }
         var dPow by remember(incPower) { mutableStateOf(incPower) }
         var dHom by remember(incHom) { mutableStateOf(incHom) }
+        var dParam by remember(incParamEst) { mutableStateOf(incParamEst) }
+        var dEm by remember(incEmMeans) { mutableStateOf(incEmMeans) }
         SpssSubDialog(
             title = "Multivariate: Options",
             onDismiss = { showOptions = false },
             onContinue = {
                 alpha = dAlpha; incDesc = dDesc; incEta = dEta; incPower = dPow; incHom = dHom
+                incParamEst = dParam; incEmMeans = dEm
                 showOptions = false
             }
         ) {
             DialogCheckboxRow("Descriptive statistics", dDesc) { dDesc = it }
+            DialogCheckboxRow("Estimated Marginal Means (EM Means)", dEm) { dEm = it }
+            DialogCheckboxRow("Parameter estimates (B, SE, t, CI)", dParam) { dParam = it }
             DialogCheckboxRow("Estimates of effect size (Partial Eta Squared)", dEta) { dEta = it }
             DialogCheckboxRow("Observed power", dPow) { dPow = it }
             DialogCheckboxRow("Homogeneity tests (Box's M & Levene)", dHom) { dHom = it }
@@ -748,48 +834,109 @@ fun RepeatedMeasuresDialog(
     dataset: Dataset,
     options: AppOptions,
     onDismiss: () -> Unit,
-    onRun: (String, List<String>, String?, Double, Boolean, Boolean, Boolean, Boolean) -> Unit,
+    onRun: (RepeatedMeasuresUiConfig) -> Unit,
     onPasteSyntax: (String) -> Unit
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
     var factorName by remember { mutableStateOf("Time") }
+    var useSecondWithin by remember { mutableStateOf(false) }
+    var secondFactorName by remember { mutableStateOf("Condition") }
+    var secondLevelsStr by remember { mutableStateOf("2") }
     var withinVars by remember { mutableStateOf(listOf<String>()) }
     var betweenFactor by remember { mutableStateOf<String?>(null) }
+    var covariates by remember { mutableStateOf(listOf<String>()) }
     var alpha by remember(options.defaultAlpha) { mutableStateOf(options.defaultAlpha) }
     var incDesc by remember { mutableStateOf(true) }
     var incEta by remember { mutableStateOf(true) }
     var incPower by remember { mutableStateOf(true) }
     var incPairwise by remember { mutableStateOf(true) }
+    var incContrasts by remember { mutableStateOf(false) }
     var showOptions by remember { mutableStateOf(false) }
+
+    val secLevels = (com.example.model.toLocalizedIntOrNull(secondLevelsStr) ?: 2).coerceIn(2, 6)
+    val twoFactorValid = if (!useSecondWithin) {
+        withinVars.size >= 2
+    } else {
+        secondFactorName.isNotBlank() && withinVars.size >= 4 && withinVars.size % secLevels == 0 && (withinVars.size / secLevels) >= 2
+    }
 
     SpssDialogShell(
         title = "Repeated Measures ANOVA",
         subtitle = "Analyze > General Linear Model > Repeated Measures...",
         onDismiss = onDismiss,
-        okEnabled = factorName.isNotBlank() && withinVars.size >= 2,
-        onOk = { onRun(factorName.trim(), withinVars, betweenFactor, alpha, incDesc, incEta, incPower, incPairwise) },
+        okEnabled = factorName.isNotBlank() && twoFactorValid,
+        onOk = {
+            onRun(
+                RepeatedMeasuresUiConfig(
+                    withinFactorName = factorName.trim(),
+                    withinVars = withinVars,
+                    betweenFactorName = betweenFactor,
+                    secondWithinFactorName = if (useSecondWithin) secondFactorName.trim() else null,
+                    secondWithinLevels = if (useSecondWithin) secLevels else 0,
+                    covariateNames = covariates,
+                    alpha = alpha,
+                    includeDescriptives = incDesc,
+                    includeEffectSize = incEta,
+                    includeObservedPower = incPower,
+                    includePairwiseBonferroni = incPairwise,
+                    includeWithinContrasts = incContrasts
+                )
+            )
+        },
         onPaste = {
             val byClause = if (betweenFactor != null) " BY $betweenFactor" else ""
+            val withClause = if (covariates.isNotEmpty()) " WITH ${covariates.joinToString(" ")}" else ""
+            val ws2 = if (useSecondWithin) " ${secondFactorName.trim()} $secLevels Polynomial" else ""
+            val aLvls = if (useSecondWithin) (withinVars.size / secLevels).coerceAtLeast(2) else withinVars.size
             val bonf = if (incPairwise) "\n  /EMMEANS=TABLES(${factorName.trim()}) COMPARE ADJ(BONFERRONI)" else ""
             onPasteSyntax(
-                "GLM ${withinVars.joinToString(" ")}$byClause\n  /WSFACTOR=${factorName.trim()} ${withinVars.size} Polynomial$bonf\n  /PRINT=DESCRIPTIVE ETASQ OPOWER\n  /CRITERIA=ALPHA(${String.format(Locale.US, "%.3f", alpha)})\n  /WSDESIGN=${factorName.trim()}."
+                "GLM ${withinVars.joinToString(" ")}$byClause$withClause\n  /WSFACTOR=${factorName.trim()} $aLvls Polynomial$ws2$bonf\n  /PRINT=DESCRIPTIVE ETASQ OPOWER\n  /CRITERIA=ALPHA(${String.format(Locale.US, "%.3f", alpha)})\n  /WSDESIGN=${factorName.trim()}."
             )
         },
         onReset = {
-            factorName = "Time"; withinVars = emptyList(); betweenFactor = null
-            alpha = options.defaultAlpha; incDesc = true; incEta = true; incPower = true; incPairwise = true
+            factorName = "Time"; useSecondWithin = false; secondFactorName = "Condition"; secondLevelsStr = "2"
+            withinVars = emptyList(); betweenFactor = null; covariates = emptyList()
+            alpha = options.defaultAlpha; incDesc = true; incEta = true; incPower = true
+            incPairwise = true; incContrasts = false
         }
     ) {
         OutlinedTextField(
             value = factorName,
             onValueChange = { factorName = it },
-            label = { Text("Within-Subject Factor Name") },
+            label = { Text("Within-Subject Factor 1 Name") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+        Spacer(Modifier.height(4.dp))
+        DialogCheckboxRow("Add second Within-Subject Factor (2-way RM)", useSecondWithin) {
+            useSecondWithin = it
+        }
+        if (useSecondWithin) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = secondFactorName,
+                    onValueChange = { secondFactorName = it },
+                    label = { Text("Factor 2 Name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1.4f)
+                )
+                OutlinedTextField(
+                    value = secondLevelsStr,
+                    onValueChange = { secondLevelsStr = it },
+                    label = { Text("Levels") },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.6f)
+                )
+            }
+            Text(
+                "Select variables in order (F1_1×F2_1, ..., F1_a×F2_$secLevels). Must be multiple of $secLevels.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         Spacer(Modifier.height(8.dp))
         MultiVariableTransferBox(
-            availableVariables = numVars,
+            availableVariables = numVars.filterNot { it.name in covariates },
             selectedNames = withinVars,
             targetTitle = "Within-Subjects Variables (>=2):",
             onAdd = { withinVars = withinVars + it },
@@ -798,10 +945,18 @@ fun RepeatedMeasuresDialog(
         Spacer(Modifier.height(8.dp))
         SingleVariableSelector(
             label = "Between-Subjects Factor (Optional):",
-            variables = dataset.variables.filterNot { it.name in withinVars },
+            variables = dataset.variables.filterNot { it.name in withinVars || it.name in covariates },
             selectedName = betweenFactor,
             allowNone = true
         ) { betweenFactor = it }
+        Spacer(Modifier.height(8.dp))
+        MultiVariableTransferBox(
+            availableVariables = numVars.filterNot { it.name in withinVars || it.name == betweenFactor },
+            selectedNames = covariates,
+            targetTitle = "Covariate(s) (ANCOVA, optional):",
+            onAdd = { covariates = covariates + it },
+            onRemove = { covariates = covariates - it }
+        )
         Spacer(Modifier.height(8.dp))
         SpssSubDialogButton(
             label = "Options...",
@@ -818,15 +973,18 @@ fun RepeatedMeasuresDialog(
         var dEta by remember(incEta) { mutableStateOf(incEta) }
         var dPow by remember(incPower) { mutableStateOf(incPower) }
         var dPair by remember(incPairwise) { mutableStateOf(incPairwise) }
+        var dCon by remember(incContrasts) { mutableStateOf(incContrasts) }
         SpssSubDialog(
             title = "Repeated Measures: Options",
             onDismiss = { showOptions = false },
             onContinue = {
-                alpha = dAlpha; incDesc = dDesc; incEta = dEta; incPower = dPow; incPairwise = dPair
+                alpha = dAlpha; incDesc = dDesc; incEta = dEta; incPower = dPow
+                incPairwise = dPair; incContrasts = dCon
                 showOptions = false
             }
         ) {
             DialogCheckboxRow("Descriptive statistics", dDesc) { dDesc = it }
+            DialogCheckboxRow("Tests of within-subjects contrasts (Polynomial)", dCon) { dCon = it }
             DialogCheckboxRow("Estimates of effect size (Partial Eta Squared)", dEta) { dEta = it }
             DialogCheckboxRow("Observed power", dPow) { dPow = it }
             DialogCheckboxRow("Compare main effects (Pairwise Bonferroni)", dPair) { dPair = it }
@@ -841,37 +999,70 @@ fun MeansSubgroupsDialog(
     dataset: Dataset,
     options: AppOptions,
     onDismiss: () -> Unit,
-    onRun: (List<String>, String, Double, Boolean, Boolean) -> Unit,
+    onRun: (MeansSubgroupsUiConfig) -> Unit,
     onPasteSyntax: (String) -> Unit
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
     var depVars by remember { mutableStateOf(listOf<String>()) }
     var groupVar by remember { mutableStateOf<String?>(null) }
+    var secondGroupVar by remember { mutableStateOf<String?>(null) }
     var alpha by remember(options.defaultAlpha) { mutableStateOf(options.defaultAlpha) }
     var includeAnova by remember { mutableStateOf(true) }
     var includeLinearity by remember { mutableStateOf(false) }
+    var selectedStats by remember { mutableStateOf(setOf("MEAN", "N", "STDDEV", "MEDIAN", "MIN", "MAX")) }
     var showOptions by remember { mutableStateOf(false) }
+
+    val statDefs = remember {
+        listOf(
+            "MEAN" to "Mean",
+            "N" to "Number of Cases",
+            "STDDEV" to "Std. Deviation",
+            "MEDIAN" to "Median",
+            "SEMEAN" to "S.E. of Mean",
+            "SUM" to "Sum",
+            "MIN" to "Minimum",
+            "MAX" to "Maximum",
+            "RANGE" to "Range",
+            "VARIANCE" to "Variance"
+        )
+    }
 
     SpssDialogShell(
         title = "Means (Subgroup Comparison)",
         subtitle = "Analyze > Compare Means > Means...",
         onDismiss = onDismiss,
-        okEnabled = depVars.isNotEmpty() && groupVar != null,
-        onOk = { onRun(depVars, groupVar!!, alpha, includeAnova, includeLinearity) },
+        okEnabled = depVars.isNotEmpty() && groupVar != null && selectedStats.isNotEmpty(),
+        onOk = {
+            onRun(
+                MeansSubgroupsUiConfig(
+                    depVars = depVars,
+                    groupVar = groupVar!!,
+                    secondGroupVar = secondGroupVar,
+                    alpha = alpha,
+                    includeAnova = includeAnova,
+                    includeLinearity = includeLinearity,
+                    selectedStats = selectedStats
+                )
+            )
+        },
         onPaste = {
             val stats = buildList {
                 if (includeAnova || includeLinearity) add("ANOVA")
                 if (includeLinearity) add("LINEARITY")
             }
             val statLine = if (stats.isNotEmpty()) "\n  /STATISTICS=${stats.joinToString(" ")}" else ""
-            onPasteSyntax("MEANS TABLES=${depVars.joinToString(" ")} BY $groupVar\n  /CELLS=MEAN COUNT STDDEV$statLine.")
+            val layer2 = secondGroupVar?.let { " BY $it" }.orEmpty()
+            val cells = selectedStats.joinToString(" ").ifEmpty { "MEAN COUNT STDDEV" }
+            onPasteSyntax("MEANS TABLES=${depVars.joinToString(" ")} BY $groupVar$layer2\n  /CELLS=$cells$statLine.")
         },
         onReset = {
             depVars = emptyList()
             groupVar = null
+            secondGroupVar = null
             alpha = options.defaultAlpha
             includeAnova = true
             includeLinearity = false
+            selectedStats = setOf("MEAN", "N", "STDDEV", "MEDIAN", "MIN", "MAX")
         }
     ) {
         MultiVariableTransferBox(
@@ -883,18 +1074,27 @@ fun MeansSubgroupsDialog(
         )
         Spacer(Modifier.height(8.dp))
         SingleVariableSelector(
-            label = "Independent List (Grouping Factor):",
+            label = "Independent List — Layer 1:",
             variables = dataset.variables.filterNot { it.name in depVars },
             selectedName = groupVar
-        ) { groupVar = it }
+        ) { picked ->
+            groupVar = picked
+            if (picked != null && secondGroupVar == picked) secondGroupVar = null
+        }
+        Spacer(Modifier.height(6.dp))
+        SingleVariableSelector(
+            label = "Layer 2 (Nested Factor, optional):",
+            variables = dataset.variables.filterNot { it.name in depVars || it.name == groupVar },
+            selectedName = secondGroupVar,
+            allowNone = true
+        ) { secondGroupVar = it }
         Spacer(Modifier.height(8.dp))
         SpssSubDialogButton(
             label = "Options...",
             badge = buildString {
-                if (includeAnova) append("ANOVA")
-                if (includeLinearity) append(if (isNotEmpty()) "+Lin" else "Lin")
-                if (isNotEmpty()) append(" • ")
-                append("α=${String.format(Locale.US, "%.2f", alpha).removePrefix("0")}")
+                append("${selectedStats.size} cells")
+                if (includeAnova) append(" • ANOVA")
+                if (includeLinearity) append("+Lin")
             },
             onClick = { showOptions = true },
             modifier = Modifier.fillMaxWidth(),
@@ -906,6 +1106,7 @@ fun MeansSubgroupsDialog(
         var dAnova by remember(includeAnova) { mutableStateOf(includeAnova) }
         var dLin by remember(includeLinearity) { mutableStateOf(includeLinearity) }
         var dAlpha by remember(alpha) { mutableStateOf(alpha) }
+        var dStats by remember(selectedStats) { mutableStateOf(selectedStats) }
         SpssSubDialog(
             title = "Means: Options",
             onDismiss = { showOptions = false },
@@ -913,9 +1114,22 @@ fun MeansSubgroupsDialog(
                 includeAnova = dAnova
                 includeLinearity = dLin
                 alpha = dAlpha
+                selectedStats = dStats.ifEmpty { setOf("MEAN") }
                 showOptions = false
             }
         ) {
+            Text("Cell Statistics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            statDefs.chunked(2).forEach { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pair.forEach { (code, lbl) ->
+                        DialogCheckboxRow(lbl, code in dStats, Modifier.weight(1f)) { chk ->
+                            dStats = if (chk) dStats + code else dStats - code
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
             Text("Statistics for First Layer", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             DialogCheckboxRow("ANOVA table and Eta (R, R², Eta, Eta²)", dAnova) { dAnova = it }
             DialogCheckboxRow("Test for linearity (Linearity & Deviation from Linearity)", dLin) { dLin = it }

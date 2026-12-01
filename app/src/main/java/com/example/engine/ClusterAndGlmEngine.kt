@@ -39,6 +39,12 @@ data class ProcedureWithDatasetResult(
 
 object ClusterAndGlmEngine {
 
+    private fun ciPercentLabel(confidenceLevel: Double, suffix: String): String {
+        val pct = confidenceLevel * 100.0
+        val pctStr = if (abs(pct - pct.toInt()) < 1e-6) "${pct.toInt()}%" else String.format(Locale.US, "%.1f%%", pct)
+        return "$pctStr CI $suffix"
+    }
+
     // -------------------------------------------------------------------------
     // 1. K-MEANS CLUSTER ANALYSIS
     // -------------------------------------------------------------------------
@@ -617,7 +623,7 @@ object ClusterAndGlmEngine {
     }
 
     // -------------------------------------------------------------------------
-    // 3. GLM MULTIVARIATE — MANOVA
+    // 3. GLM MULTIVARIATE — MANOVA / MANCOVA
     // -------------------------------------------------------------------------
     fun runGlmMultivariate(
         dataset: Dataset,
@@ -630,267 +636,745 @@ object ClusterAndGlmEngine {
         includeHomogeneity: Boolean = true,
         options: AppOptions,
         syntaxUsed: String
+    ): OutputSection = runGlmMultivariate(
+        dataset = dataset,
+        depVars = depVars,
+        fixedFactors = listOf(factorVarName),
+        covariates = emptyList(),
+        alpha = alpha,
+        includeDescriptives = includeDescriptives,
+        includeEffectSize = includeEffectSize,
+        includeObservedPower = includeObservedPower,
+        includeHomogeneity = includeHomogeneity,
+        includeParameterEstimates = false,
+        includeEmMeans = false,
+        options = options,
+        syntaxUsed = syntaxUsed
+    )
+
+    private data class GlmSourceSpec(
+        val name: String,
+        val colIndices: IntArray,
+        val isCovariate: Boolean = false,
+        val isFactor: Boolean = false,
+        val factorIndex: Int = -1
+    )
+
+    fun runGlmMultivariate(
+        dataset: Dataset,
+        depVars: List<String>,
+        fixedFactors: List<String>,
+        covariates: List<String> = emptyList(),
+        alpha: Double? = null,
+        includeDescriptives: Boolean = true,
+        includeEffectSize: Boolean = true,
+        includeObservedPower: Boolean = true,
+        includeHomogeneity: Boolean = true,
+        includeParameterEstimates: Boolean = false,
+        includeEmMeans: Boolean = false,
+        options: AppOptions,
+        syntaxUsed: String
     ): OutputSection {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val cleanAlpha = (alpha ?: options.defaultAlpha).coerceIn(0.001, 0.5)
-        val dvs = depVars.mapNotNull { dataset.getVariable(it) }
-        val fv = dataset.getVariable(factorVarName)
+        val dvs = depVars.distinct().mapNotNull { dataset.getVariable(it) }
+        val fVars = fixedFactors.distinct().mapNotNull { dataset.getVariable(it) }
+        val covVars = covariates.distinct().mapNotNull { dataset.getVariable(it) }
+            .filter { c -> fVars.none { it.name == c.name } && dvs.none { it.name == c.name } }
         val activeRows = dataset.activeCases()
         val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "General Linear Model (Multivariate)"))
         if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
 
         val p = dvs.size
-        if (p < 2 || fv == null) {
-            nodes.add(OutputNode.TextNode(title = "MANOVA Warning", body = "Select at least 2 Dependent Variables and 1 Fixed Factor."))
-            return OutputSection(title = "GLM Multivariate", nodes = nodes)
-        }
-        val estManovaMem = MemoryResourceGuard.estimateOperationMemoryBytes(activeRows.size, p + 1, 18.0) +
-            p.toLong() * p.toLong() * 48L
-        if (!MemoryResourceGuard.canSafelyAllocate(estManovaMem)) {
-            nodes.add(
-                OutputNode.TextNode(
-                    title = "MANOVA Memory Guard",
-                    body = "Matrix size (${activeRows.size} cases x $p dependent variables) exceeds safe free heap (${MemoryResourceGuard.runtimeMemorySummary()}). Filter cases or reduce variables."
-                )
-            )
+        if (p < 2 || (fVars.isEmpty() && covVars.isEmpty())) {
+            nodes.add(OutputNode.TextNode(title = "MANOVA Warning", body = "Select at least 2 Dependent Variables and at least 1 Fixed Factor or Covariate."))
             return OutputSection(title = "GLM Multivariate", nodes = nodes)
         }
 
-        val grouped = linkedMapOf<String, MutableList<DoubleArray>>()
-        val tmp = DoubleArray(p)
+        // Collect valid complete cases
+        data class GlmCase(val y: DoubleArray, val factorKeys: List<String>, val covs: DoubleArray)
+        val validCases = ArrayList<GlmCase>(activeRows.size)
+        val tmpY = DoubleArray(p)
+        val tmpC = DoubleArray(covVars.size)
         try {
             var rPos = 0
             for (r in activeRows) {
                 EngineCancellation.checkInterrupt(rPos++)
-                val fr = r[fv.name]
-                if (fv.isMissingValue(fr)) continue
                 var ok = true
+                val fKeys = ArrayList<String>(fVars.size)
+                for (fv in fVars) {
+                    val fr = r[fv.name]
+                    if (fv.isMissingValue(fr) || fr.isNullOrBlank()) { ok = false; break }
+                    fKeys.add(fr.trim())
+                }
+                if (!ok) continue
                 for (j in 0 until p) {
                     val yr = r[dvs[j].name]
                     if (dvs[j].isMissingValue(yr)) { ok = false; break }
                     val d = com.example.model.toLocalizedDoubleOrNull(yr)
                     if (d == null) { ok = false; break }
-                    tmp[j] = d
+                    tmpY[j] = d
                 }
-                if (ok) grouped.getOrPut(fr.orEmpty().trim()) { mutableListOf() }.add(tmp.copyOf())
+                if (!ok) continue
+                for (c in covVars.indices) {
+                    val cr = r[covVars[c].name]
+                    if (covVars[c].isMissingValue(cr)) { ok = false; break }
+                    val d = com.example.model.toLocalizedDoubleOrNull(cr)
+                    if (d == null) { ok = false; break }
+                    tmpC[c] = d
+                }
+                if (ok) validCases.add(GlmCase(tmpY.copyOf(), fKeys, tmpC.copyOf()))
             }
         } finally {
-            Arrays.fill(tmp, 0.0)
+            Arrays.fill(tmpY, 0.0)
+            Arrays.fill(tmpC, 0.0)
         }
 
-        val groups = grouped.entries.sortedBy { it.key }.filter { it.value.size >= 2 }
-        val gCount = groups.size
-        if (gCount < 2) {
-            nodes.add(OutputNode.TextNode(title = "MANOVA Error", body = "Factor must have at least 2 groups with >= 2 valid observations each."))
+        val nTotal = validCases.size
+        val factorLevels = fVars.indices.map { fIdx ->
+            validCases.map { it.factorKeys[fIdx] }.distinct().sorted()
+        }
+        if (fVars.isNotEmpty() && factorLevels.any { it.size < 2 }) {
+            nodes.add(OutputNode.TextNode(title = "MANOVA Error", body = "Each Fixed Factor must have at least 2 distinct valid levels."))
             return OutputSection(title = "GLM Multivariate", nodes = nodes)
         }
 
-        val nTotal = groups.sumOf { it.value.size }
-        val grandMean = DoubleArray(p)
-        val grpMeans = Array(gCount) { DoubleArray(p) }
-        val hMat = DoubleArray(p * p) // Hypothesis SSCP
-        val eMat = DoubleArray(p * p) // Error SSCP
-        val descRecs = mutableListOf<PivotRecord>()
+        // Effect-coded Type III design matrix X (Intercept, Covariates, Main Factors, 2-way Interactions)
+        val paramNames = mutableListOf<String>()
+        val sourceSpecs = mutableListOf<GlmSourceSpec>()
+        paramNames.add("Intercept")
+        sourceSpecs.add(GlmSourceSpec("Intercept", intArrayOf(0)))
+
+        for (cIdx in covVars.indices) {
+            val colIdx = paramNames.size
+            paramNames.add(covVars[cIdx].name)
+            sourceSpecs.add(GlmSourceSpec(covVars[cIdx].name, intArrayOf(colIdx), isCovariate = true))
+        }
+
+        val factorColRanges = ArrayList<IntRange>(fVars.size)
+        for (fIdx in fVars.indices) {
+            val fv = fVars[fIdx]
+            val lvls = factorLevels[fIdx]
+            val startCol = paramNames.size
+            for (lIdx in 0 until lvls.size - 1) {
+                paramNames.add("${fv.name}=${fv.formatValue(lvls[lIdx], true)}")
+            }
+            val cols = (startCol until paramNames.size).toList().toIntArray()
+            factorColRanges.add(startCol until paramNames.size)
+            sourceSpecs.add(GlmSourceSpec(fv.name, cols, isFactor = true, factorIndex = fIdx))
+        }
+
+        // 2-way interactions between factors
+        val interactionPairs = mutableListOf<Pair<Int, Int>>()
+        for (i in fVars.indices) {
+            for (j in i + 1 until fVars.size) {
+                val startCol = paramNames.size
+                val lvlsI = factorLevels[i]
+                val lvlsJ = factorLevels[j]
+                for (a in 0 until lvlsI.size - 1) {
+                    for (b in 0 until lvlsJ.size - 1) {
+                        paramNames.add("${fVars[i].name}(${fVars[i].formatValue(lvlsI[a], true)}) * ${fVars[j].name}(${fVars[j].formatValue(lvlsJ[b], true)})")
+                    }
+                }
+                val cols = (startCol until paramNames.size).toList().toIntArray()
+                if (cols.isNotEmpty()) {
+                    interactionPairs.add(i to j)
+                    sourceSpecs.add(GlmSourceSpec("${fVars[i].name} * ${fVars[j].name}", cols))
+                }
+            }
+        }
+
+        val pDesign = paramNames.size
+        if (nTotal <= pDesign + p + 1) {
+            nodes.add(OutputNode.TextNode(title = "MANOVA Error", body = "Insufficient complete cases (N=$nTotal) relative to model parameters ($pDesign) and dependent variables ($p)."))
+            return OutputSection(title = "GLM Multivariate", nodes = nodes)
+        }
+
+        val estManovaMem = MemoryResourceGuard.estimateOperationMemoryBytes(nTotal, pDesign + p + 2, 18.0) +
+            p.toLong() * p.toLong() * 64L + pDesign.toLong() * pDesign.toLong() * 32L
+        if (!MemoryResourceGuard.canSafelyAllocate(estManovaMem)) {
+            nodes.add(
+                OutputNode.TextNode(
+                    title = "MANOVA Memory Guard",
+                    body = "Matrix size ($nTotal cases x $pDesign design columns x $p DVs) exceeds safe free heap (${MemoryResourceGuard.runtimeMemorySummary()})."
+                )
+            )
+            return OutputSection(title = "GLM Multivariate", nodes = nodes)
+        }
+
+        // Build X (nTotal x pDesign) and Y (nTotal x p)
+        val xMat = DoubleArray(nTotal * pDesign)
+        val yMat = DoubleArray(nTotal * p)
+        for (r in 0 until nTotal) {
+            val c = validCases[r]
+            val rowOff = r * pDesign
+            xMat[rowOff] = 1.0
+            var col = 1
+            for (cIdx in covVars.indices) xMat[rowOff + col++] = c.covs[cIdx]
+            val fEffectCols = Array(fVars.size) { fIdx ->
+                val lvls = factorLevels[fIdx]
+                val idx = lvls.indexOf(c.factorKeys[fIdx])
+                val arr = DoubleArray(lvls.size - 1)
+                if (idx in 0 until lvls.size - 1) arr[idx] = 1.0
+                else if (idx == lvls.size - 1) for (u in arr.indices) arr[u] = -1.0
+                for (v in arr) xMat[rowOff + col++] = v
+                arr
+            }
+            for ((i, j) in interactionPairs) {
+                val ai = fEffectCols[i]
+                val bj = fEffectCols[j]
+                for (va in ai) for (vb in bj) xMat[rowOff + col++] = va * vb
+            }
+            val yOff = r * p
+            for (d in 0 until p) yMat[yOff + d] = c.y[d]
+        }
+
+        val xtx = DoubleArray(pDesign * pDesign)
+        val xty = DoubleArray(pDesign * p)
+        val yty = DoubleArray(p * p)
+        val eMat = DoubleArray(p * p)
+        val invSqrtE = DoubleArray(p * p)
 
         try {
-            groups.forEachIndexed { gIdx, (gKey, list) ->
-                val gLbl = fv.formatValue(gKey, true)
-                for (row in list) for (j in 0 until p) {
-                    grpMeans[gIdx][j] += row[j]
-                    grandMean[j] += row[j]
-                }
-                for (j in 0 until p) grpMeans[gIdx][j] /= list.size
-            }
-            for (j in 0 until p) grandMean[j] /= nTotal
-
-            // Error SSCP (within) and Hypothesis SSCP (between)
-            val pooledCov = DoubleArray(p * p)
-            var boxLogDetSum = 0.0
-            groups.forEachIndexed { gIdx, (gKey, list) ->
-                val ng = list.size
-                val gLbl = fv.formatValue(gKey, true)
-                val gCov = DoubleArray(p * p)
-                for (row in list) {
-                    for (a in 0 until p) {
-                        val da = row[a] - grpMeans[gIdx][a]
-                        for (b in a until p) {
-                            val prod = da * (row[b] - grpMeans[gIdx][b])
-                            eMat[a * p + b] += prod
-                            gCov[a * p + b] += prod
-                        }
-                    }
+            for (r in 0 until nTotal) {
+                val rOff = r * pDesign
+                val yOff = r * p
+                for (a in 0 until pDesign) {
+                    val xa = xMat[rOff + a]
+                    for (b in a until pDesign) xtx[a * pDesign + b] += xa * xMat[rOff + b]
+                    for (d in 0 until p) xty[a * p + d] += xa * yMat[yOff + d]
                 }
                 for (a in 0 until p) {
-                    for (b in 0 until a) {
-                        gCov[a * p + b] = gCov[b * p + a]
-                    }
-                    val sd = sqrt((gCov[a * p + a] / (ng - 1)).coerceAtLeast(0.0))
-                    descRecs.add(PivotRecord(mapOf("Dependent" to dvs[a].name, "Group" to gLbl), mapOf("Mean" to fmt3(grpMeans[gIdx][a]), "Std. Dev." to fmt3(sd), "N" to "$ng")))
-                }
-                for (i in gCov.indices) gCov[i] /= (ng - 1)
-                val detG = ProbabilityDistributions.determinant(gCov, p).coerceAtLeast(1e-18)
-                boxLogDetSum += (ng - 1) * ln(detG)
-                Arrays.fill(gCov, 0.0)
-
-                for (a in 0 until p) {
-                    val da = grpMeans[gIdx][a] - grandMean[a]
-                    for (b in a until p) hMat[a * p + b] += ng * da * (grpMeans[gIdx][b] - grandMean[b])
+                    val ya = yMat[yOff + a]
+                    for (b in a until p) yty[a * p + b] += ya * yMat[yOff + b]
                 }
             }
-            for (a in 0 until p) for (b in 0 until a) {
-                eMat[a * p + b] = eMat[b * p + a]
-                hMat[a * p + b] = hMat[b * p + a]
+            for (a in 0 until pDesign) for (b in 0 until a) xtx[a * pDesign + b] = xtx[b * pDesign + a]
+            for (a in 0 until p) for (b in 0 until a) yty[a * p + b] = yty[b * p + a]
+
+            var invXtX = ProbabilityDistributions.invertMatrix(xtx, pDesign)
+            if (invXtX == null) {
+                // Mild ridge fallback if an interaction cell is structurally empty
+                for (i in 0 until pDesign) xtx[i * pDesign + i] += 1e-8
+                invXtX = ProbabilityDistributions.invertMatrix(xtx, pDesign)
             }
-            val dfH = (gCount - 1).toDouble()
-            val dfE = (nTotal - gCount).toDouble()
-            for (i in pooledCov.indices) pooledCov[i] = eMat[i] / dfE
+            if (invXtX == null) {
+                nodes.add(OutputNode.TextNode(title = "MANOVA Error", body = "Design matrix is singular (empty cells or collinear covariates)."))
+                return OutputSection(title = "GLM Multivariate", nodes = nodes)
+            }
 
-            // Box's M Test
-            val detPooled = ProbabilityDistributions.determinant(pooledCov, p).coerceAtLeast(1e-18)
-            val boxM = (dfE * ln(detPooled) - boxLogDetSum).coerceAtLeast(0.0)
-            val sumInvDf = groups.sumOf { 1.0 / (it.value.size - 1) } - 1.0 / dfE
-            val c1 = sumInvDf * (2.0 * p * p + 3.0 * p - 1.0) / (6.0 * (p + 1) * (gCount - 1)).coerceAtLeast(1.0)
-            val boxChi = boxM * (1.0 - c1)
-            val boxDf = 0.5 * p * (p + 1) * (gCount - 1)
-            val boxP = ProbabilityDistributions.pValueChiSquare(boxChi.coerceAtLeast(0.0), boxDf)
-            val boxF = boxChi / boxDf.coerceAtLeast(1.0)
-
-            // Multivariate Tests via eigenvalues of E^-1 * H (symmetric generalized form E^-1/2 H E^-1/2)
-            val (eigE, vecE) = ProbabilityDistributions.jacobiEigenSymmetric(eMat, p)
-            val invSqrtE = DoubleArray(p * p)
-            val symMatrix = DoubleArray(p * p)
-            val tmpM = DoubleArray(p * p)
-            for (i in 0 until p) {
-                for (j in 0 until p) {
+            // B = invXtX * xty (pDesign x p)
+            val bMat = DoubleArray(pDesign * p)
+            for (a in 0 until pDesign) {
+                for (d in 0 until p) {
                     var s = 0.0
-                    for (c in 0 until p) {
-                        val invS = 1.0 / sqrt(eigE[c].coerceAtLeast(1e-10))
-                        s += vecE[i * p + c] * invS * vecE[j * p + c]
-                    }
-                    invSqrtE[i * p + j] = s
+                    for (c in 0 until pDesign) s += invXtX[a * pDesign + c] * xty[c * p + d]
+                    bMat[a * p + d] = s
                 }
             }
-            // tmpM = invSqrtE * H; symMatrix = tmpM * invSqrtE
-            for (i in 0 until p) for (j in 0 until p) {
-                var s = 0.0; for (c in 0 until p) s += invSqrtE[i * p + c] * hMat[c * p + j]; tmpM[i * p + j] = s
+
+            // E = Y^T Y - B^T X^T Y (p x p)
+            for (a in 0 until p) {
+                for (b in a until p) {
+                    var fit = 0.0
+                    for (c in 0 until pDesign) fit += bMat[c * p + a] * xty[c * p + b]
+                    val err = (yty[a * p + b] - fit).let { if (a == b) it.coerceAtLeast(1e-12) else it }
+                    eMat[a * p + b] = err
+                    eMat[b * p + a] = err
+                }
             }
-            for (i in 0 until p) for (j in 0 until p) {
-                var s = 0.0; for (c in 0 until p) s += tmpM[i * p + c] * invSqrtE[c * p + j]; symMatrix[i * p + j] = s
+            val dfE = (nTotal - pDesign).toDouble().coerceAtLeast(1.0)
+
+            // Grand means of DVs and covariates
+            val grandMean = DoubleArray(p)
+            for (r in 0 until nTotal) for (d in 0 until p) grandMean[d] += yMat[r * p + d]
+            for (d in 0 until p) grandMean[d] /= nTotal
+            val covMeans = DoubleArray(covVars.size)
+            for (r in 0 until nTotal) for (cIdx in covVars.indices) covMeans[cIdx] += validCases[r].covs[cIdx]
+            for (cIdx in covVars.indices) covMeans[cIdx] /= nTotal
+
+            // Cell grouping by combined fixed factors
+            val grouped = linkedMapOf<String, MutableList<GlmCase>>()
+            for (c in validCases) {
+                val key = if (fVars.isEmpty()) "All" else c.factorKeys.indices.joinToString(" | ") { idx -> fVars[idx].formatValue(c.factorKeys[idx], true) }
+                grouped.getOrPut(key) { mutableListOf() }.add(c)
             }
-            val (lambdas, _) = ProbabilityDistributions.jacobiEigenSymmetric(symMatrix, p)
+            val cellEntries = grouped.entries.sortedBy { it.key }
+            val multiCells = cellEntries.filter { it.value.size >= 2 }
 
-            val pillai = lambdas.sumOf { val l = max(0.0, it); l / (1.0 + l) }
-            var wilks = 1.0
-            for (it in lambdas) wilks *= 1.0 / (1.0 + max(0.0, it))
-            val hotelling = lambdas.sumOf { max(0.0, it) }
-            val roy = max(0.0, lambdas.firstOrNull() ?: 0.0)
-
-            val sRank = min(p, gCount - 1).toDouble()
-            // Pillai F approximation
-            val mParam = 0.5 * (abs(p - (gCount - 1)) - 1.0)
-            val nParam = 0.5 * (dfE - p - 1.0)
-            val fPillai = ((2.0 * nParam + sRank + 1.0) / (2.0 * mParam + sRank + 1.0)) * (pillai / (sRank - pillai).coerceAtLeast(1e-9))
-            val df1P = sRank * (2.0 * mParam + sRank + 1.0)
-            val df2P = sRank * (2.0 * nParam + sRank + 1.0)
-            val sigPillai = ProbabilityDistributions.pValueF(fPillai, df1P, df2P)
-
-            // Rao's F approximation for Wilks' Lambda
-            val wDf1 = (p * dfH)
-            val tDen = (p * p + dfH * dfH - 5.0).coerceAtLeast(1.0)
-            val tParam = if (p * p * dfH * dfH > 4.0) sqrt((p * p * dfH * dfH - 4.0) / tDen) else 1.0
-            val rParam = dfE - 0.5 * (p - dfH + 1.0)
-            val wDf2 = rParam * tParam - 0.5 * (p * dfH - 2.0)
-            val wPow = wilks.coerceAtLeast(1e-12).pow(1.0 / tParam)
-            val fWilks = ((1.0 - wPow) / wPow.coerceAtLeast(1e-9)) * (wDf2.coerceAtLeast(1.0) / wDf1)
-            val sigWilks = ProbabilityDistributions.pValueF(fWilks, wDf1, wDf2.coerceAtLeast(1.0))
-
-            // Hotelling's Trace F approximation
-            val bParam = (p + dfH - 1.0)
-            val fHot = (hotelling / sRank) * ((2.0 * (sRank * nParam + 1.0)) / (sRank * sRank * (2.0 * mParam + sRank + 1.0))).coerceAtLeast(1e-6) * sRank
-            val sigHot = ProbabilityDistributions.pValueF(fHot, wDf1, (2.0 * (sRank * nParam + 1.0)).coerceAtLeast(1.0))
-
-            // Roy's Largest Root upper bound F
-            val rMax = max(p.toDouble(), dfH)
-            val df2Roy = (dfE - rMax + dfH).coerceAtLeast(1.0)
-            val fRoy = roy * (df2Roy / rMax)
-            val sigRoy = ProbabilityDistributions.pValueF(fRoy, rMax, df2Roy)
-
-            val multiRecs = listOf(
-                PivotRecord(mapOf("Effect" to fv.name, "Test" to "Pillai's Trace"), buildMap {
-                    put("Value", fmt3(pillai)); put("F", fmt3(fPillai)); put("Hyp df", fmt1(df1P)); put("Error df", fmt1(df2P)); put("Sig.", ProbabilityDistributions.formatSig(sigPillai))
-                    if (includeEffectSize) put("Partial Eta²", fmt3(pillai / sRank))
-                    if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fPillai, df1P, df2P, cleanAlpha)))
-                    put("Decision (α)", decisionLabel(sigPillai, cleanAlpha))
-                }),
-                PivotRecord(mapOf("Effect" to fv.name, "Test" to "Wilks' Lambda"), buildMap {
-                    put("Value", fmt3(wilks)); put("F", fmt3(fWilks)); put("Hyp df", fmt1(wDf1)); put("Error df", fmt1(wDf2.coerceAtLeast(1.0))); put("Sig.", ProbabilityDistributions.formatSig(sigWilks))
-                    if (includeEffectSize) put("Partial Eta²", fmt3(1.0 - wPow))
-                    if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fWilks, wDf1, wDf2.coerceAtLeast(1.0), cleanAlpha)))
-                    put("Decision (α)", decisionLabel(sigWilks, cleanAlpha))
-                }),
-                PivotRecord(mapOf("Effect" to fv.name, "Test" to "Hotelling's Trace"), buildMap {
-                    val hDf2 = (2.0 * (sRank * nParam + 1.0)).coerceAtLeast(1.0)
-                    put("Value", fmt3(hotelling)); put("F", fmt3(fHot)); put("Hyp df", fmt1(wDf1)); put("Error df", fmt1(hDf2)); put("Sig.", ProbabilityDistributions.formatSig(sigHot))
-                    if (includeEffectSize) put("Partial Eta²", fmt3(hotelling / (hotelling + sRank)))
-                    if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fHot, wDf1, hDf2, cleanAlpha)))
-                    put("Decision (α)", decisionLabel(sigHot, cleanAlpha))
-                }),
-                PivotRecord(mapOf("Effect" to fv.name, "Test" to "Roy's Largest Root"), buildMap {
-                    put("Value", fmt3(roy)); put("F", fmt3(fRoy)); put("Hyp df", fmt1(rMax)); put("Error df", fmt1(df2Roy)); put("Sig.", ProbabilityDistributions.formatSig(sigRoy))
-                    if (includeEffectSize) put("Partial Eta²", fmt3(roy / (1.0 + roy)))
-                    if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fRoy, rMax, df2Roy, cleanAlpha)))
-                    put("Decision (α)", decisionLabel(sigRoy, cleanAlpha))
-                })
-            )
-
-            // Between-Subjects Effects per DV
-            val btwRecs = (0 until p).map { j ->
-                val ssb = hMat[j * p + j]; val sse = eMat[j * p + j]
-                val msb = ssb / dfH; val mse = sse / dfE
-                val fj = if (mse > 1e-12) msb / mse else 0.0
-                val pj = ProbabilityDistributions.pValueF(fj, dfH, dfE)
-                val eta2 = if (ssb + sse > 1e-12) ssb / (ssb + sse) else 0.0
-                PivotRecord(
-                    dimensions = mapOf("Source" to fv.name, "Dependent Variable" to dvs[j].displayHeader(options.outputVarDisplay)),
-                    metrics = buildMap {
-                        put("Type III SS", fmt3(ssb)); put("df", "${dfH.toInt()}"); put("Mean Square", fmt3(msb))
-                        put("F", fmt3(fj)); put("Sig.", ProbabilityDistributions.formatSig(pj))
-                        if (includeEffectSize) put("Partial Eta²", fmt3(eta2))
-                        if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fj, dfH, dfE, cleanAlpha)))
-                        put("Decision (α)", decisionLabel(pj, cleanAlpha))
+            // Descriptive statistics per cell
+            val descRecs = mutableListOf<PivotRecord>()
+            if (includeDescriptives) {
+                for ((cellLabel, list) in cellEntries) {
+                    val ng = list.size
+                    for (d in 0 until p) {
+                        val m = list.sumOf { it.y[d] } / ng
+                        val sd = if (ng > 1) sqrt((list.sumOf { (it.y[d] - m).pow(2) } / (ng - 1)).coerceAtLeast(0.0)) else 0.0
+                        descRecs.add(
+                            PivotRecord(
+                                mapOf("Dependent" to dvs[d].displayHeader(options.outputVarDisplay), "Cell" to cellLabel),
+                                mapOf("Mean" to fmt3(m), "Std. Dev." to fmt3(sd), "N" to "$ng")
+                            )
+                        )
                     }
+                }
+                nodes.add(
+                    OutputNode.PivotTableNode(
+                        label = "Descriptive Statistics",
+                        title = "Descriptive Statistics",
+                        allDimensions = listOf("Dependent", "Cell"),
+                        rowDimensions = listOf("Dependent", "Cell"),
+                        colDimensions = emptyList(),
+                        metricColumns = listOf("Mean", "Std. Dev.", "N"),
+                        records = descRecs,
+                        tableLookStyle = look
+                    )
                 )
             }
 
-            if (includeDescriptives) {
-                nodes.add(OutputNode.PivotTableNode(label = "Descriptive Statistics", title = "Descriptive Statistics", allDimensions = listOf("Dependent", "Group"), rowDimensions = listOf("Dependent", "Group"), colDimensions = emptyList(), metricColumns = listOf("Mean", "Std. Dev.", "N"), records = descRecs, tableLookStyle = look))
-            }
-            if (includeHomogeneity) {
-                nodes.add(OutputNode.PivotTableNode(label = "Box's Test", title = "Box's Test of Equality of Covariance Matrices", allDimensions = listOf("Statistic"), rowDimensions = listOf("Statistic"), colDimensions = emptyList(), metricColumns = listOf("Value"), records = listOf(
-                    PivotRecord(mapOf("Statistic" to "Box's M"), mapOf("Value" to fmt3(boxM))),
-                    PivotRecord(mapOf("Statistic" to "F"), mapOf("Value" to fmt3(boxF))),
-                    PivotRecord(mapOf("Statistic" to "df1 / df2"), mapOf("Value" to "${boxDf.toInt()} / ${dfE.toInt()}")),
-                    PivotRecord(mapOf("Statistic" to "Sig."), mapOf("Value" to ProbabilityDistributions.formatSig(boxP)))
-                ), tableLookStyle = look))
-            }
-            val multiCols = multiRecs.first().metrics.keys.toList()
-            val btwCols = btwRecs.first().metrics.keys.toList()
-            nodes.add(OutputNode.PivotTableNode(label = "Multivariate Tests", title = "Multivariate Tests", allDimensions = listOf("Effect", "Test"), rowDimensions = listOf("Effect", "Test"), colDimensions = emptyList(), metricColumns = multiCols, records = multiRecs, tableLookStyle = look))
-            nodes.add(OutputNode.PivotTableNode(label = "Tests of Between-Subjects Effects", title = "Tests of Between-Subjects Effects", allDimensions = listOf("Source", "Dependent Variable"), rowDimensions = listOf("Source", "Dependent Variable"), colDimensions = emptyList(), metricColumns = btwCols, records = btwRecs, tableLookStyle = look))
+            // Box's M & Levene's Tests
+            if (includeHomogeneity && multiCells.size >= 2) {
+                val pooledWithin = DoubleArray(p * p)
+                var boxLogDetSum = 0.0
+                var dfWithinCells = 0.0
+                val cellCov = DoubleArray(p * p)
+                for ((_, list) in multiCells) {
+                    val ng = list.size
+                    dfWithinCells += (ng - 1)
+                    val cMean = DoubleArray(p) { d -> list.sumOf { it.y[d] } / ng }
+                    Arrays.fill(cellCov, 0.0)
+                    for (item in list) {
+                        for (a in 0 until p) {
+                            val da = item.y[a] - cMean[a]
+                            for (b in a until p) {
+                                val prod = da * (item.y[b] - cMean[b])
+                                pooledWithin[a * p + b] += prod
+                                cellCov[a * p + b] += prod
+                            }
+                        }
+                    }
+                    for (a in 0 until p) {
+                        for (b in 0 until a) cellCov[a * p + b] = cellCov[b * p + a]
+                        for (b in 0 until p) cellCov[a * p + b] /= (ng - 1)
+                    }
+                    val detG = ProbabilityDistributions.determinant(cellCov, p).coerceAtLeast(1e-18)
+                    boxLogDetSum += (ng - 1) * ln(detG)
+                }
+                for (a in 0 until p) for (b in 0 until a) pooledWithin[a * p + b] = pooledWithin[b * p + a]
+                if (dfWithinCells > 0.0) {
+                    for (i in pooledWithin.indices) pooledWithin[i] /= dfWithinCells
+                    val detPooled = ProbabilityDistributions.determinant(pooledWithin, p).coerceAtLeast(1e-18)
+                    val boxM = (dfWithinCells * ln(detPooled) - boxLogDetSum).coerceAtLeast(0.0)
+                    val sumInvDf = multiCells.sumOf { 1.0 / (it.value.size - 1) } - 1.0 / dfWithinCells
+                    val gC = multiCells.size
+                    val c1 = sumInvDf * (2.0 * p * p + 3.0 * p - 1.0) / (6.0 * (p + 1) * (gC - 1)).coerceAtLeast(1.0)
+                    val boxChi = (boxM * (1.0 - c1)).coerceAtLeast(0.0)
+                    val boxDf = 0.5 * p * (p + 1) * (gC - 1)
+                    val boxP = ProbabilityDistributions.pValueChiSquare(boxChi, boxDf)
+                    val boxF = boxChi / boxDf.coerceAtLeast(1.0)
+                    nodes.add(
+                        OutputNode.PivotTableNode(
+                            label = "Box's Test",
+                            title = "Box's Test of Equality of Covariance Matrices",
+                            allDimensions = listOf("Statistic"),
+                            rowDimensions = listOf("Statistic"),
+                            colDimensions = emptyList(),
+                            metricColumns = listOf("Value"),
+                            records = listOf(
+                                PivotRecord(mapOf("Statistic" to "Box's M"), mapOf("Value" to fmt3(boxM))),
+                                PivotRecord(mapOf("Statistic" to "F"), mapOf("Value" to fmt3(boxF))),
+                                PivotRecord(mapOf("Statistic" to "df1 / df2"), mapOf("Value" to "${boxDf.toInt()} / ${dfWithinCells.toInt()}")),
+                                PivotRecord(mapOf("Statistic" to "Sig."), mapOf("Value" to ProbabilityDistributions.formatSig(boxP)))
+                            ),
+                            tableLookStyle = look
+                        )
+                    )
+                }
+                Arrays.fill(pooledWithin, 0.0); Arrays.fill(cellCov, 0.0)
 
-            Arrays.fill(pooledCov, 0.0); Arrays.fill(invSqrtE, 0.0); Arrays.fill(symMatrix, 0.0); Arrays.fill(tmpM, 0.0)
+                // Levene's Test of Equality of Error Variances per DV across combined cells
+                val nLev = cellEntries.sumOf { it.value.size }
+                val gLev = cellEntries.size
+                if (gLev >= 2 && nLev > gLev) {
+                    val levRecs = (0 until p).map { d ->
+                        val cellAbsMean = DoubleArray(gLev)
+                        val absDevs = cellEntries.mapIndexed { gIdx, (_, list) ->
+                            val cm = list.sumOf { it.y[d] } / list.size
+                            val devs = list.map { abs(it.y[d] - cm) }
+                            cellAbsMean[gIdx] = devs.average()
+                            devs
+                        }
+                        val grandZ = absDevs.flatten().average()
+                        var ssB = 0.0; var ssW = 0.0
+                        absDevs.forEachIndexed { gIdx, list ->
+                            ssB += list.size * (cellAbsMean[gIdx] - grandZ).pow(2)
+                            for (z in list) ssW += (z - cellAbsMean[gIdx]).pow(2)
+                        }
+                        val df1 = (gLev - 1).toDouble()
+                        val df2 = (nLev - gLev).toDouble()
+                        val fLev = if (ssW > 1e-12) (ssB / df1) / (ssW / df2) else 0.0
+                        val pLev = ProbabilityDistributions.pValueF(fLev, df1, df2)
+                        PivotRecord(
+                            mapOf("Dependent Variable" to dvs[d].displayHeader(options.outputVarDisplay)),
+                            mapOf("Levene F" to fmt3(fLev), "df1" to "${df1.toInt()}", "df2" to "${df2.toInt()}", "Sig." to ProbabilityDistributions.formatSig(pLev))
+                        )
+                    }
+                    nodes.add(
+                        OutputNode.PivotTableNode(
+                            label = "Levene's Test of Equality of Error Variances",
+                            title = "Levene's Test of Equality of Error Variances",
+                            allDimensions = listOf("Dependent Variable"),
+                            rowDimensions = listOf("Dependent Variable"),
+                            colDimensions = emptyList(),
+                            metricColumns = listOf("Levene F", "df1", "df2", "Sig."),
+                            records = levRecs,
+                            tableLookStyle = look
+                        )
+                    )
+                }
+            }
+
+            // Compute E^-1/2 for multivariate tests
+            val (eigE, vecE) = ProbabilityDistributions.jacobiEigenSymmetric(eMat, p)
+            for (i in 0 until p) for (j in 0 until p) {
+                var s = 0.0
+                for (c in 0 until p) {
+                    val invS = 1.0 / sqrt(eigE[c].coerceAtLeast(1e-10))
+                    s += vecE[i * p + c] * invS * vecE[j * p + c]
+                }
+                invSqrtE[i * p + j] = s
+            }
+
+            val multiRecs = mutableListOf<PivotRecord>()
+            val btwRecs = mutableListOf<PivotRecord>()
+            val tmpM = DoubleArray(p * p)
+            val symMatrix = DoubleArray(p * p)
+
+            // Corrected Model rows for Between-Subjects Effects
+            val nonInterceptCols = (1 until pDesign).toList().toIntArray()
+            val ssCorrModel = DoubleArray(p)
+            for (d in 0 until p) {
+                var ssTotC = 0.0
+                for (r in 0 until nTotal) ssTotC += (yMat[r * p + d] - grandMean[d]).pow(2)
+                ssCorrModel[d] = (ssTotC - eMat[d * p + d]).coerceAtLeast(0.0)
+                val dfM = nonInterceptCols.size.toDouble().coerceAtLeast(1.0)
+                val msM = ssCorrModel[d] / dfM
+                val msE = eMat[d * p + d] / dfE
+                val fM = if (msE > 1e-12) msM / msE else 0.0
+                val pM = ProbabilityDistributions.pValueF(fM, dfM, dfE)
+                val etaM = if (ssCorrModel[d] + eMat[d * p + d] > 1e-12) ssCorrModel[d] / (ssCorrModel[d] + eMat[d * p + d]) else 0.0
+                btwRecs.add(
+                    PivotRecord(
+                        dimensions = mapOf("Source" to "Corrected Model", "Dependent Variable" to dvs[d].displayHeader(options.outputVarDisplay)),
+                        metrics = buildMap {
+                            put("Type III SS", fmt3(ssCorrModel[d])); put("df", "${dfM.toInt()}"); put("Mean Square", fmt3(msM))
+                            put("F", fmt3(fM)); put("Sig.", ProbabilityDistributions.formatSig(pM))
+                            if (includeEffectSize) put("Partial Eta²", fmt3(etaM))
+                            if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fM, dfM, dfE, cleanAlpha)))
+                            put("Decision (α)", decisionLabel(pM, cleanAlpha))
+                        }
+                    )
+                )
+            }
+
+            // Evaluate each model term (Intercept, Covariates, Factors, Interactions) via Type III H = B_S^T (invXtX_SS)^-1 B_S
+            for (spec in sourceSpecs) {
+                val q = spec.colIndices.size
+                if (q == 0) continue
+                val subInv = DoubleArray(q * q)
+                for (a in 0 until q) for (b in 0 until q) subInv[a * q + b] = invXtX[spec.colIndices[a] * pDesign + spec.colIndices[b]]
+                val invSubInv = ProbabilityDistributions.invertMatrix(subInv, q) ?: continue
+                val hTerm = DoubleArray(p * p)
+                for (a in 0 until p) {
+                    for (b in a until p) {
+                        var sum = 0.0
+                        for (u in 0 until q) for (v in 0 until q) {
+                            sum += bMat[spec.colIndices[u] * p + a] * invSubInv[u * q + v] * bMat[spec.colIndices[v] * p + b]
+                        }
+                        hTerm[a * p + b] = if (a == b) sum.coerceAtLeast(0.0) else sum
+                        hTerm[b * p + a] = hTerm[a * p + b]
+                    }
+                }
+
+                // Multivariate test statistics for this source
+                for (i in 0 until p) for (j in 0 until p) {
+                    var s = 0.0; for (c in 0 until p) s += invSqrtE[i * p + c] * hTerm[c * p + j]; tmpM[i * p + j] = s
+                }
+                for (i in 0 until p) for (j in 0 until p) {
+                    var s = 0.0; for (c in 0 until p) s += tmpM[i * p + c] * invSqrtE[c * p + j]; symMatrix[i * p + j] = s
+                }
+                val (lambdas, _) = ProbabilityDistributions.jacobiEigenSymmetric(symMatrix, p)
+                val pillai = lambdas.sumOf { val l = max(0.0, it); l / (1.0 + l) }
+                var wilks = 1.0
+                for (it in lambdas) wilks *= 1.0 / (1.0 + max(0.0, it))
+                val hotelling = lambdas.sumOf { max(0.0, it) }
+                val roy = max(0.0, lambdas.firstOrNull() ?: 0.0)
+
+                val dfH = q.toDouble()
+                val sRank = min(p, q).toDouble().coerceAtLeast(1.0)
+                val mParam = 0.5 * (abs(p - q) - 1.0)
+                val nParam = 0.5 * (dfE - p - 1.0)
+                val df1P = (sRank * (2.0 * mParam + sRank + 1.0)).coerceAtLeast(1.0)
+                val df2P = (sRank * (2.0 * nParam + sRank + 1.0)).coerceAtLeast(1.0)
+                val fPillai = ((df2P / df1P) * (pillai / (sRank - pillai).coerceAtLeast(1e-9))).coerceAtLeast(0.0)
+                val sigPillai = ProbabilityDistributions.pValueF(fPillai, df1P, df2P)
+
+                val wDf1 = (p * dfH).coerceAtLeast(1.0)
+                val tDen = (p * p + dfH * dfH - 5.0).coerceAtLeast(1.0)
+                val tParam = if (p * p * dfH * dfH > 4.0) sqrt((p * p * dfH * dfH - 4.0) / tDen) else 1.0
+                val rParam = dfE - 0.5 * (p - dfH + 1.0)
+                val wDf2 = (rParam * tParam - 0.5 * (p * dfH - 2.0)).coerceAtLeast(1.0)
+                val wPow = wilks.coerceIn(1e-12, 1.0).pow(1.0 / tParam)
+                val fWilks = (((1.0 - wPow) / wPow.coerceAtLeast(1e-9)) * (wDf2 / wDf1)).coerceAtLeast(0.0)
+                val sigWilks = ProbabilityDistributions.pValueF(fWilks, wDf1, wDf2)
+
+                val hDf2 = (2.0 * (sRank * nParam + 1.0)).coerceAtLeast(1.0)
+                val fHot = ((hotelling / sRank) * (hDf2 / (sRank * (2.0 * mParam + sRank + 1.0)).coerceAtLeast(1e-6))).coerceAtLeast(0.0)
+                val sigHot = ProbabilityDistributions.pValueF(fHot, wDf1, hDf2)
+
+                val rMax = max(p.toDouble(), dfH).coerceAtLeast(1.0)
+                val df2Roy = (dfE - rMax + dfH).coerceAtLeast(1.0)
+                val fRoy = (roy * (df2Roy / rMax)).coerceAtLeast(0.0)
+                val sigRoy = ProbabilityDistributions.pValueF(fRoy, rMax, df2Roy)
+
+                multiRecs.addAll(
+                    listOf(
+                        PivotRecord(mapOf("Effect" to spec.name, "Test" to "Pillai's Trace"), buildMap {
+                            put("Value", fmt3(pillai)); put("F", fmt3(fPillai)); put("Hyp df", fmt1(df1P)); put("Error df", fmt1(df2P)); put("Sig.", ProbabilityDistributions.formatSig(sigPillai))
+                            if (includeEffectSize) put("Partial Eta²", fmt3(pillai / sRank))
+                            if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fPillai, df1P, df2P, cleanAlpha)))
+                            put("Decision (α)", decisionLabel(sigPillai, cleanAlpha))
+                        }),
+                        PivotRecord(mapOf("Effect" to spec.name, "Test" to "Wilks' Lambda"), buildMap {
+                            put("Value", fmt3(wilks)); put("F", fmt3(fWilks)); put("Hyp df", fmt1(wDf1)); put("Error df", fmt1(wDf2)); put("Sig.", ProbabilityDistributions.formatSig(sigWilks))
+                            if (includeEffectSize) put("Partial Eta²", fmt3(1.0 - wPow))
+                            if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fWilks, wDf1, wDf2, cleanAlpha)))
+                            put("Decision (α)", decisionLabel(sigWilks, cleanAlpha))
+                        }),
+                        PivotRecord(mapOf("Effect" to spec.name, "Test" to "Hotelling's Trace"), buildMap {
+                            put("Value", fmt3(hotelling)); put("F", fmt3(fHot)); put("Hyp df", fmt1(wDf1)); put("Error df", fmt1(hDf2)); put("Sig.", ProbabilityDistributions.formatSig(sigHot))
+                            if (includeEffectSize) put("Partial Eta²", fmt3(hotelling / (hotelling + sRank)))
+                            if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fHot, wDf1, hDf2, cleanAlpha)))
+                            put("Decision (α)", decisionLabel(sigHot, cleanAlpha))
+                        }),
+                        PivotRecord(mapOf("Effect" to spec.name, "Test" to "Roy's Largest Root"), buildMap {
+                            put("Value", fmt3(roy)); put("F", fmt3(fRoy)); put("Hyp df", fmt1(rMax)); put("Error df", fmt1(df2Roy)); put("Sig.", ProbabilityDistributions.formatSig(sigRoy))
+                            if (includeEffectSize) put("Partial Eta²", fmt3(roy / (1.0 + roy)))
+                            if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fRoy, rMax, df2Roy, cleanAlpha)))
+                            put("Decision (α)", decisionLabel(sigRoy, cleanAlpha))
+                        })
+                    )
+                )
+
+                // Between-Subjects Effects for this source across each DV
+                for (d in 0 until p) {
+                    val ssb = hTerm[d * p + d]; val sse = eMat[d * p + d]
+                    val msb = ssb / dfH; val mse = sse / dfE
+                    val fj = if (mse > 1e-12) msb / mse else 0.0
+                    val pj = ProbabilityDistributions.pValueF(fj, dfH, dfE)
+                    val eta2 = if (ssb + sse > 1e-12) ssb / (ssb + sse) else 0.0
+                    btwRecs.add(
+                        PivotRecord(
+                            dimensions = mapOf("Source" to spec.name, "Dependent Variable" to dvs[d].displayHeader(options.outputVarDisplay)),
+                            metrics = buildMap {
+                                put("Type III SS", fmt3(ssb)); put("df", "${dfH.toInt()}"); put("Mean Square", fmt3(msb))
+                                put("F", fmt3(fj)); put("Sig.", ProbabilityDistributions.formatSig(pj))
+                                if (includeEffectSize) put("Partial Eta²", fmt3(eta2))
+                                if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fj, dfH, dfE, cleanAlpha)))
+                                put("Decision (α)", decisionLabel(pj, cleanAlpha))
+                            }
+                        )
+                    )
+                }
+            }
+
+            // Error and Corrected Total rows in Between-Subjects Effects
+            for (d in 0 until p) {
+                val sse = eMat[d * p + d]
+                btwRecs.add(
+                    PivotRecord(
+                        dimensions = mapOf("Source" to "Error", "Dependent Variable" to dvs[d].displayHeader(options.outputVarDisplay)),
+                        metrics = buildMap {
+                            put("Type III SS", fmt3(sse)); put("df", "${dfE.toInt()}"); put("Mean Square", fmt3(sse / dfE))
+                            put("F", ""); put("Sig.", "")
+                            if (includeEffectSize) put("Partial Eta²", "")
+                            if (includeObservedPower) put("Observed Power", "")
+                            put("Decision (α)", "")
+                        }
+                    )
+                )
+            }
+
+            if (multiRecs.isNotEmpty()) {
+                val multiCols = multiRecs.first().metrics.keys.toList()
+                nodes.add(OutputNode.PivotTableNode(label = "Multivariate Tests", title = "Multivariate Tests", allDimensions = listOf("Effect", "Test"), rowDimensions = listOf("Effect", "Test"), colDimensions = emptyList(), metricColumns = multiCols, records = multiRecs, tableLookStyle = look))
+            }
+            if (btwRecs.isNotEmpty()) {
+                val btwCols = btwRecs.first().metrics.keys.toList()
+                nodes.add(OutputNode.PivotTableNode(label = "Tests of Between-Subjects Effects", title = "Tests of Between-Subjects Effects", allDimensions = listOf("Source", "Dependent Variable"), rowDimensions = listOf("Source", "Dependent Variable"), colDimensions = emptyList(), metricColumns = btwCols, records = btwRecs, tableLookStyle = look))
+            }
+
+            // Parameter Estimates
+            if (includeParameterEstimates) {
+                val tCrit = ProbabilityDistributions.tCritical(dfE, cleanAlpha)
+                val paramRecs = mutableListOf<PivotRecord>()
+                for (d in 0 until p) {
+                    val mse = (eMat[d * p + d] / dfE).coerceAtLeast(1e-12)
+                    for (j in 0 until pDesign) {
+                        val bVal = bMat[j * p + d]
+                        val se = sqrt((mse * invXtX[j * pDesign + j]).coerceAtLeast(1e-18))
+                        val tVal = bVal / se
+                        val pVal = ProbabilityDistributions.pValueT(abs(tVal), dfE)
+                        val t2 = tVal * tVal
+                        val eta2 = t2 / (t2 + dfE)
+                        paramRecs.add(
+                            PivotRecord(
+                                dimensions = mapOf("Dependent Variable" to dvs[d].displayHeader(options.outputVarDisplay), "Parameter" to paramNames[j]),
+                                metrics = buildMap {
+                                    put("B", fmt3(bVal)); put("Std. Error", fmt3(se)); put("t", fmt3(tVal)); put("Sig.", ProbabilityDistributions.formatSig(pVal))
+                                    put(ciPercentLabel(1.0 - cleanAlpha, "Lower"), fmt3(bVal - tCrit * se))
+                                    put(ciPercentLabel(1.0 - cleanAlpha, "Upper"), fmt3(bVal + tCrit * se))
+                                    if (includeEffectSize) put("Partial Eta²", fmt3(eta2))
+                                }
+                            )
+                        )
+                    }
+                }
+                if (paramRecs.isNotEmpty()) {
+                    nodes.add(
+                        OutputNode.PivotTableNode(
+                            label = "Parameter Estimates",
+                            title = "Parameter Estimates",
+                            allDimensions = listOf("Dependent Variable", "Parameter"),
+                            rowDimensions = listOf("Dependent Variable", "Parameter"),
+                            colDimensions = emptyList(),
+                            metricColumns = paramRecs.first().metrics.keys.toList(),
+                            records = paramRecs,
+                            tableLookStyle = look
+                        )
+                    )
+                }
+            }
+
+            // Estimated Marginal Means (EM Means per factor, evaluated at covariate means & balanced 0 effect codes)
+            if (includeEmMeans && fVars.isNotEmpty()) {
+                val tCrit = ProbabilityDistributions.tCritical(dfE, cleanAlpha)
+                val emRecs = mutableListOf<PivotRecord>()
+                for (fIdx in fVars.indices) {
+                    val fv = fVars[fIdx]
+                    val lvls = factorLevels[fIdx]
+                    val range = factorColRanges[fIdx]
+                    for (lIdx in lvls.indices) {
+                        val contrastVec = DoubleArray(pDesign)
+                        contrastVec[0] = 1.0
+                        for (cIdx in covVars.indices) contrastVec[1 + cIdx] = covMeans[cIdx]
+                        if (lIdx < lvls.size - 1) contrastVec[range.first + lIdx] = 1.0
+                        else for (col in range) contrastVec[col] = -1.0
+
+                        // Variance factor c^T invXtX c
+                        var cVar = 0.0
+                        for (a in 0 until pDesign) {
+                            var rowSum = 0.0
+                            for (b in 0 until pDesign) rowSum += invXtX[a * pDesign + b] * contrastVec[b]
+                            cVar += contrastVec[a] * rowSum
+                        }
+                        for (d in 0 until p) {
+                            var pred = 0.0
+                            for (j in 0 until pDesign) pred += contrastVec[j] * bMat[j * p + d]
+                            val mse = (eMat[d * p + d] / dfE).coerceAtLeast(1e-12)
+                            val se = sqrt((mse * cVar).coerceAtLeast(1e-18))
+                            emRecs.add(
+                                PivotRecord(
+                                    dimensions = mapOf("Dependent Variable" to dvs[d].displayHeader(options.outputVarDisplay), "Factor" to fv.name, "Level" to fv.formatValue(lvls[lIdx], true)),
+                                    metrics = mapOf(
+                                        "Mean" to fmt3(pred),
+                                        "Std. Error" to fmt3(se),
+                                        ciPercentLabel(1.0 - cleanAlpha, "Lower") to fmt3(pred - tCrit * se),
+                                        ciPercentLabel(1.0 - cleanAlpha, "Upper") to fmt3(pred + tCrit * se)
+                                    )
+                                )
+                            )
+                        }
+                    }
+                }
+                if (emRecs.isNotEmpty()) {
+                    nodes.add(
+                        OutputNode.PivotTableNode(
+                            label = "Estimated Marginal Means",
+                            title = "Estimated Marginal Means",
+                            allDimensions = listOf("Dependent Variable", "Factor", "Level"),
+                            rowDimensions = listOf("Dependent Variable", "Factor", "Level"),
+                            colDimensions = emptyList(),
+                            metricColumns = emRecs.first().metrics.keys.toList(),
+                            records = emRecs,
+                            tableLookStyle = look
+                        )
+                    )
+                }
+            }
+
+            Arrays.fill(tmpM, 0.0); Arrays.fill(symMatrix, 0.0); Arrays.fill(bMat, 0.0)
         } finally {
-            groups.forEach { (_, list) -> list.forEach { Arrays.fill(it, 0.0) } }
-            Arrays.fill(grandMean, 0.0); grpMeans.forEach { Arrays.fill(it, 0.0) }
-            Arrays.fill(hMat, 0.0); Arrays.fill(eMat, 0.0)
+            Arrays.fill(xMat, 0.0); Arrays.fill(yMat, 0.0)
+            Arrays.fill(xtx, 0.0); Arrays.fill(xty, 0.0); Arrays.fill(yty, 0.0)
+            Arrays.fill(eMat, 0.0); Arrays.fill(invSqrtE, 0.0)
             MemoryResourceGuard.releaseAfterProcedure()
         }
         return OutputSection(title = "GLM Multivariate (MANOVA)", nodes = nodes)
     }
 
     // -------------------------------------------------------------------------
-    // 4. GLM REPEATED MEASURES ANOVA (Mauchly + GG + HF + Profile)
+    // 4. GLM REPEATED MEASURES ANOVA (1 or 2 Within Factors + ANCOVA + Contrasts)
     // -------------------------------------------------------------------------
+    private fun orthonormalHelmertBasis(levels: Int): DoubleArray {
+        val m = levels - 1
+        val out = DoubleArray(m * levels)
+        for (i in 0 until m) {
+            val r = levels - i
+            val norm = sqrt((r * (r - 1)).toDouble())
+            out[i * levels + i] = (r - 1) / norm
+            for (j in i + 1 until levels) out[i * levels + j] = -1.0 / norm
+        }
+        return out
+    }
+
+    private fun orthonormalPolyBasis(levels: Int): List<Pair<String, DoubleArray>> {
+        val m = levels - 1
+        val names = listOf("Linear", "Quadratic", "Cubic")
+        val basis = ArrayList<DoubleArray>(m)
+        val rawMean = DoubleArray(levels) { 1.0 / sqrt(levels.toDouble()) }
+        for (deg in 1..m) {
+            val v = DoubleArray(levels) { idx -> (idx - 0.5 * (levels - 1)).pow(deg) }
+            // Orthogonalize against constant and prior vectors (Gram-Schmidt)
+            val dot0 = (0 until levels).sumOf { v[it] * rawMean[it] }
+            for (i in 0 until levels) v[i] -= dot0 * rawMean[i]
+            for (prev in basis) {
+                val dotP = (0 until levels).sumOf { v[it] * prev[it] }
+                for (i in 0 until levels) v[i] -= dotP * prev[i]
+            }
+            val nrm = sqrt(v.sumOf { it * it }).coerceAtLeast(1e-12)
+            for (i in 0 until levels) v[i] /= nrm
+            val lbl = names.getOrElse(deg - 1) { "Order $deg" }
+            basis.add(v)
+            if (deg == 1 || deg == 2 || deg == 3 || basis.size == m) {
+                // Keep all degrees up to m; naming handles higher orders cleanly
+            }
+        }
+        return basis.mapIndexed { idx, arr -> names.getOrElse(idx) { "Order ${idx + 1}" } to arr }
+    }
+
+    private fun kroneckerRows(aRows: Array<DoubleArray>, bRows: Array<DoubleArray>): Array<DoubleArray> {
+        val res = ArrayList<DoubleArray>(aRows.size * bRows.size)
+        for (a in aRows) {
+            for (b in bRows) {
+                val prod = DoubleArray(a.size * b.size)
+                for (i in a.indices) for (j in b.indices) prod[i * b.size + j] = a[i] * b[j]
+                res.add(prod)
+            }
+        }
+        return res.toTypedArray()
+    }
+
     fun runRepeatedMeasuresAnova(
         dataset: Dataset,
         withinFactorName: String,
@@ -902,22 +1386,37 @@ object ClusterAndGlmEngine {
         includeObservedPower: Boolean = true,
         includePairwiseBonferroni: Boolean = false,
         options: AppOptions,
-        syntaxUsed: String
+        syntaxUsed: String,
+        secondWithinFactorName: String? = null,
+        secondWithinLevels: Int = 0,
+        covariateNames: List<String> = emptyList(),
+        includeWithinContrasts: Boolean = false
     ): OutputSection {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val cleanAlpha = (alpha ?: options.defaultAlpha).coerceIn(0.001, 0.5)
         val wVars = withinVars.mapNotNull { dataset.getVariable(it) }
         val bFactor = betweenFactorName?.let { dataset.getVariable(it) }
+        val covVars = covariateNames.distinct().mapNotNull { dataset.getVariable(it) }
+            .filter { cv -> cv.name != bFactor?.name && wVars.none { it.name == cv.name } }
         val activeRows = dataset.activeCases()
         val k = wVars.size
         val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "GLM Repeated Measures"))
         if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
 
+        val useTwoWithin = !secondWithinFactorName.isNullOrBlank() && secondWithinLevels >= 2 && k >= 4 && k % secondWithinLevels == 0 && (k / secondWithinLevels) >= 2
+        val aLevels = if (useTwoWithin) k / secondWithinLevels else k
+        val bLevels = if (useTwoWithin) secondWithinLevels else 1
+
         if (k < 2) {
             nodes.add(OutputNode.TextNode(title = "Error", body = "Select at least 2 repeated-measure timepoint variables."))
             return OutputSection(title = "Repeated Measures", nodes = nodes)
         }
-        val estRmMem = MemoryResourceGuard.estimateOperationMemoryBytes(activeRows.size, k + 1, 18.0) +
+        if (!secondWithinFactorName.isNullOrBlank() && secondWithinLevels >= 2 && !useTwoWithin) {
+            nodes.add(OutputNode.TextNode(title = "Error", body = "For 2 within-subjects factors, number of variables ($k) must equal Factor1_Levels x $secondWithinLevels (at least 2x2)."))
+            return OutputSection(title = "Repeated Measures", nodes = nodes)
+        }
+
+        val estRmMem = MemoryResourceGuard.estimateOperationMemoryBytes(activeRows.size, k + covVars.size + 2, 18.0) +
             k.toLong() * k.toLong() * 48L
         if (!MemoryResourceGuard.canSafelyAllocate(estRmMem)) {
             nodes.add(
@@ -929,16 +1428,18 @@ object ClusterAndGlmEngine {
             return OutputSection(title = "Repeated Measures", nodes = nodes)
         }
 
-        val casesByGroup = linkedMapOf<String, MutableList<DoubleArray>>()
-        val tmp = DoubleArray(k)
+        data class RmCase(val y: DoubleArray, val groupKey: String, val covs: DoubleArray)
+        val allCases = ArrayList<RmCase>(activeRows.size)
+        val tmpY = DoubleArray(k)
+        val tmpC = DoubleArray(covVars.size)
         try {
             var rScanIdx = 0
             for (r in activeRows) {
                 EngineCancellation.checkInterrupt(rScanIdx++)
                 val grpKey = if (bFactor != null) {
                     val rawG = r[bFactor.name]
-                    if (bFactor.isMissingValue(rawG)) continue
-                    rawG.orEmpty().trim()
+                    if (bFactor.isMissingValue(rawG) || rawG.isNullOrBlank()) continue
+                    rawG.trim()
                 } else "All"
                 var ok = true
                 for (j in 0 until k) {
@@ -946,209 +1447,376 @@ object ClusterAndGlmEngine {
                     if (wVars[j].isMissingValue(yr)) { ok = false; break }
                     val d = com.example.model.toLocalizedDoubleOrNull(yr)
                     if (d == null) { ok = false; break }
-                    tmp[j] = d
+                    tmpY[j] = d
                 }
-                if (ok) casesByGroup.getOrPut(grpKey) { mutableListOf() }.add(tmp.copyOf())
+                if (!ok) continue
+                for (c in covVars.indices) {
+                    val cr = r[covVars[c].name]
+                    if (covVars[c].isMissingValue(cr)) { ok = false; break }
+                    val d = com.example.model.toLocalizedDoubleOrNull(cr)
+                    if (d == null) { ok = false; break }
+                    tmpC[c] = d
+                }
+                if (ok) allCases.add(RmCase(tmpY.copyOf(), grpKey, tmpC.copyOf()))
             }
         } finally {
-            Arrays.fill(tmp, 0.0)
+            Arrays.fill(tmpY, 0.0)
+            Arrays.fill(tmpC, 0.0)
         }
 
-        val groups = casesByGroup.entries.sortedBy { it.key }.filter { it.value.isNotEmpty() }
-        val n = groups.sumOf { it.value.size }
-        if (n < 3) {
-            nodes.add(OutputNode.TextNode(title = "Error", body = "Insufficient valid complete cases (N=$n)."))
+        val groupKeys = if (bFactor != null) allCases.map { it.groupKey }.distinct().sorted() else listOf("All")
+        val gCount = groupKeys.size
+        val n = allCases.size
+        val pBtw = 1 + covVars.size + if (bFactor != null && gCount >= 2) (gCount - 1) else 0
+        if (n <= pBtw + 1) {
+            nodes.add(OutputNode.TextNode(title = "Error", body = "Insufficient valid complete cases (N=$n) for $pBtw between-subjects parameters."))
             return OutputSection(title = "Repeated Measures", nodes = nodes)
         }
 
-        val allRows = groups.flatMap { it.value }
-        val descRecs = mutableListOf<PivotRecord>()
+        val covMeans = DoubleArray(covVars.size)
+        for (c in allCases) for (j in covVars.indices) covMeans[j] += c.covs[j]
+        for (j in covVars.indices) covMeans[j] /= n
+
+        // Between-subjects effect-coded design matrix X_btw (n x pBtw)
+        val xBtw = DoubleArray(n * pBtw)
+        for (i in 0 until n) {
+            val c = allCases[i]
+            val off = i * pBtw
+            xBtw[off] = 1.0
+            var col = 1
+            for (j in covVars.indices) xBtw[off + col++] = c.covs[j] - covMeans[j]
+            if (bFactor != null && gCount >= 2) {
+                val gIdx = groupKeys.indexOf(c.groupKey)
+                if (gIdx in 0 until gCount - 1) xBtw[off + col + gIdx] = 1.0
+                else if (gIdx == gCount - 1) for (u in 0 until gCount - 1) xBtw[off + col + u] = -1.0
+            }
+        }
+        val xtxBtw = DoubleArray(pBtw * pBtw)
+        for (i in 0 until n) {
+            val off = i * pBtw
+            for (a in 0 until pBtw) for (b in a until pBtw) xtxBtw[a * pBtw + b] += xBtw[off + a] * xBtw[off + b]
+        }
+        for (a in 0 until pBtw) for (b in 0 until a) xtxBtw[a * pBtw + b] = xtxBtw[b * pBtw + a]
+        val invXtXBtw = ProbabilityDistributions.invertMatrix(xtxBtw, pBtw)
+        if (invXtXBtw == null) {
+            nodes.add(OutputNode.TextNode(title = "Error", body = "Between-subjects design matrix is singular (empty cells or collinear covariates)."))
+            return OutputSection(title = "Repeated Measures", nodes = nodes)
+        }
+
+        val dfSubjErr = (n - pBtw).toDouble().coerceAtLeast(1.0)
         val timeMeans = DoubleArray(k)
-        val cov = DoubleArray(k * k)
+        val descRecs = mutableListOf<PivotRecord>()
 
         try {
             for (j in 0 until k) {
-                var s = 0.0; for (row in allRows) s += row[j]
-                timeMeans[j] = s / n
-                var ss = 0.0; for (row in allRows) ss += (row[j] - timeMeans[j]).pow(2)
-                descRecs.add(PivotRecord(mapOf("Measure" to wVars[j].displayHeader(options.outputVarDisplay)), mapOf("Mean" to fmt3(timeMeans[j]), "Std. Deviation" to fmt3(sqrt(ss / (n - 1))), "N" to "$n")))
+                val m = allCases.sumOf { it.y[j] } / n
+                timeMeans[j] = m
+                val ss = allCases.sumOf { (it.y[j] - m).pow(2) }
+                descRecs.add(PivotRecord(mapOf("Measure" to wVars[j].displayHeader(options.outputVarDisplay)), mapOf("Mean" to fmt3(m), "Std. Deviation" to fmt3(sqrt(ss / (n - 1))), "N" to "$n")))
             }
-
-            // Within-cells (or grand-centered) covariance matrix for sphericity
-            for (row in allRows) {
-                for (a in 0 until k) for (b in a until k) cov[a * k + b] += (row[a] - timeMeans[a]) * (row[b] - timeMeans[b])
-            }
-            for (a in 0 until k) for (b in 0 until k) cov[a * k + b] = if (b >= a) cov[a * k + b] / (n - 1) else cov[b * k + a] / (n - 1)
-
-            // Double-centered orthonormal contrast covariance S_tilde of size (k-1)x(k-1)
-            val m = k - 1
-            val sTilde = DoubleArray(m * m)
-            // Build Helmert orthonormal contrast matrix C (m x k)
-            val cMat = DoubleArray(m * k)
-            for (i in 0 until m) {
-                val r = k - i
-                val norm = sqrt((r * (r - 1)).toDouble())
-                for (j in 0 until i) cMat[i * k + j] = 0.0
-                cMat[i * k + i] = (r - 1) / norm
-                for (j in i + 1 until k) cMat[i * k + j] = -1.0 / norm
-            }
-            // sTilde = C * cov * C^T
-            for (a in 0 until m) for (b in a until m) {
-                var s = 0.0
-                for (u in 0 until k) for (v in 0 until k) s += cMat[a * k + u] * cov[u * k + v] * cMat[b * k + v]
-                sTilde[a * m + b] = s; sTilde[b * m + a] = s
-            }
-            val (eigS, _) = ProbabilityDistributions.jacobiEigenSymmetric(sTilde, m)
-            val trS = eigS.sumOf { max(0.0, it) }.coerceAtLeast(1e-12)
-            val trS2 = eigS.sumOf { max(0.0, it).pow(2) }.coerceAtLeast(1e-12)
-            val detS = eigS.fold(1.0) { acc, v -> acc * max(1e-12, v) }
-
-            val wMauchly = if (m == 1) 1.0 else (detS / (trS / m).pow(m)).coerceIn(0.0, 1.0)
-            val fM = (2.0 * m * m + m + 2.0) / (6.0 * m)
-            val mauchlyDf = (0.5 * m * (m + 1) - 1.0).coerceAtLeast(1.0)
-            val mauchlyChi = if (m == 1) 0.0 else -((n - 1.0) - fM) * ln(max(1e-12, wMauchly))
-            val mauchlySig = if (m == 1) 1.0 else ProbabilityDistributions.pValueChiSquare(mauchlyChi.coerceAtLeast(0.0), mauchlyDf)
-
-            val epsGG = ((trS * trS) / (m * trS2)).coerceIn(1.0 / m, 1.0)
-            val epsHF = (((n * m * epsGG - 2.0) / (m * (n - 1.0 - m * epsGG))).coerceIn(epsGG, 1.0))
-            val epsLB = 1.0 / m
-
-            // Repeated-measures sums of squares (handles pure within-subjects AND mixed within x between design)
-            val gCount = groups.size
-            val grandMean = timeMeans.average()
-            var ssTime = 0.0
-            for (j in 0 until k) ssTime += n * (timeMeans[j] - grandMean).pow(2)
-
-            val cellMeans = Array(gCount) { gIdx -> DoubleArray(k) { j -> groups[gIdx].value.map { it[j] }.average() } }
-            val grpGrandMeans = DoubleArray(gCount) { gIdx -> cellMeans[gIdx].average() }
-            val grpNs = IntArray(gCount) { gIdx -> groups[gIdx].value.size }
-
-            var ssBetween = 0.0
-            var ssSubjWithinGrp = 0.0
-            var ssInteraction = 0.0
-            var ssErrorWithin = 0.0
-
-            if (bFactor != null && gCount >= 2) {
-                for (gIdx in 0 until gCount) {
-                    ssBetween += grpNs[gIdx] * k * (grpGrandMeans[gIdx] - grandMean).pow(2)
-                    for (j in 0 until k) {
-                        ssInteraction += grpNs[gIdx] * (cellMeans[gIdx][j] - grpGrandMeans[gIdx] - timeMeans[j] + grandMean).pow(2)
-                    }
-                    for (row in groups[gIdx].value) {
-                        val sMean = row.average()
-                        ssSubjWithinGrp += k * (sMean - grpGrandMeans[gIdx]).pow(2)
-                        for (j in 0 until k) {
-                            val resid = row[j] - sMean - cellMeans[gIdx][j] + grpGrandMeans[gIdx]
-                            ssErrorWithin += resid * resid
-                        }
-                    }
-                }
-            } else {
-                val subjMeans = DoubleArray(n) { i -> allRows[i].average() }
-                for (i in 0 until n) ssSubjWithinGrp += k * (subjMeans[i] - grandMean).pow(2)
-                var ssTotal = 0.0
-                for (i in 0 until n) for (j in 0 until k) ssTotal += (allRows[i][j] - grandMean).pow(2)
-                ssErrorWithin = (ssTotal - ssTime - ssSubjWithinGrp)
-                Arrays.fill(subjMeans, 0.0)
-            }
-
-            val ssErrSafe = ssErrorWithin.coerceAtLeast(1e-12)
-            val dfT = (k - 1).toDouble()
-            val dfSubjErr = (n - gCount).coerceAtLeast(1).toDouble()
-            val dfE = (dfSubjErr * (k - 1)).coerceAtLeast(1.0)
-            val fRM = (ssTime / dfT) / (ssErrSafe / dfE)
-            val eta2RM = ssTime / (ssTime + ssErrSafe)
-
-            val withinRecs = mutableListOf<PivotRecord>()
-            listOf(
-                Triple("Sphericity Assumed", dfT, dfE),
-                Triple("Greenhouse-Geisser", dfT * epsGG, dfE * epsGG),
-                Triple("Huynh-Feldt", dfT * epsHF, dfE * epsHF),
-                Triple("Lower-bound", dfT * epsLB, dfE * epsLB)
-            ).forEach { (corrName, d1, d2) ->
-                val ms1 = ssTime / d1.coerceAtLeast(1e-6)
-                val p = ProbabilityDistributions.pValueF(fRM, d1.coerceAtLeast(1.0), d2.coerceAtLeast(1.0))
-                withinRecs.add(
-                    PivotRecord(
-                        dimensions = mapOf("Source" to withinFactorName, "Correction" to corrName),
-                        metrics = buildMap {
-                            put("Type III SS", fmt3(ssTime)); put("df", fmt2(d1)); put("Mean Square", fmt3(ms1))
-                            put("F", fmt3(fRM)); put("Sig.", ProbabilityDistributions.formatSig(p))
-                            if (includeEffectSize) put("Partial Eta²", fmt3(eta2RM))
-                            if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fRM, d1.coerceAtLeast(1.0), d2.coerceAtLeast(1.0), cleanAlpha)))
-                            put("Decision (α)", decisionLabel(p, cleanAlpha))
-                        }
-                    )
-                )
-            }
-            if (bFactor != null && gCount >= 2) {
-                val dfIntBase = ((gCount - 1) * (k - 1)).toDouble()
-                val fInt = (ssInteraction / dfIntBase) / (ssErrSafe / dfE)
-                val etaInt = ssInteraction / (ssInteraction + ssErrSafe)
-                listOf(
-                    Triple("Sphericity Assumed", dfIntBase, dfE),
-                    Triple("Greenhouse-Geisser", dfIntBase * epsGG, dfE * epsGG),
-                    Triple("Huynh-Feldt", dfIntBase * epsHF, dfE * epsHF),
-                    Triple("Lower-bound", dfIntBase * epsLB, dfE * epsLB)
-                ).forEach { (corrName, d1, d2) ->
-                    val msInt = ssInteraction / d1.coerceAtLeast(1e-6)
-                    val pInt = ProbabilityDistributions.pValueF(fInt, d1.coerceAtLeast(1.0), d2.coerceAtLeast(1.0))
-                    withinRecs.add(
-                        PivotRecord(
-                            dimensions = mapOf("Source" to "$withinFactorName * ${bFactor.name}", "Correction" to corrName),
-                            metrics = buildMap {
-                                put("Type III SS", fmt3(ssInteraction)); put("df", fmt2(d1)); put("Mean Square", fmt3(msInt))
-                                put("F", fmt3(fInt)); put("Sig.", ProbabilityDistributions.formatSig(pInt))
-                                if (includeEffectSize) put("Partial Eta²", fmt3(etaInt))
-                                if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fInt, d1.coerceAtLeast(1.0), d2.coerceAtLeast(1.0), cleanAlpha)))
-                                put("Decision (α)", decisionLabel(pInt, cleanAlpha))
-                            }
-                        )
-                    )
-                }
-            }
-            withinRecs.add(PivotRecord(mapOf("Source" to "Error($withinFactorName)", "Correction" to "Sphericity Assumed"), buildMap {
-                put("Type III SS", fmt3(ssErrSafe)); put("df", fmt2(dfE)); put("Mean Square", fmt3(ssErrSafe / dfE)); put("F", ""); put("Sig.", "")
-                if (includeEffectSize) put("Partial Eta²", ""); if (includeObservedPower) put("Observed Power", ""); put("Decision (α)", "")
-            }))
-            withinRecs.add(PivotRecord(mapOf("Source" to "Error($withinFactorName)", "Correction" to "Greenhouse-Geisser"), buildMap {
-                put("Type III SS", fmt3(ssErrSafe)); put("df", fmt2(dfE * epsGG)); put("Mean Square", fmt3(ssErrSafe / (dfE * epsGG))); put("F", ""); put("Sig.", "")
-                if (includeEffectSize) put("Partial Eta²", ""); if (includeObservedPower) put("Observed Power", ""); put("Decision (α)", "")
-            }))
 
             if (includeDescriptives) {
                 nodes.add(OutputNode.PivotTableNode(label = "Descriptive Statistics", title = "Descriptive Statistics (Repeated Measures)", allDimensions = listOf("Measure"), rowDimensions = listOf("Measure"), colDimensions = emptyList(), metricColumns = listOf("Mean", "Std. Deviation", "N"), records = descRecs, tableLookStyle = look))
             }
-            nodes.add(OutputNode.PivotTableNode(label = "Mauchly's Test of Sphericity", title = "Mauchly's Test of Sphericity", allDimensions = listOf("Within Subjects Effect"), rowDimensions = listOf("Within Subjects Effect"), colDimensions = emptyList(), metricColumns = listOf("Mauchly's W", "Approx. Chi-Square", "df", "Sig.", "Greenhouse-Geisser", "Huynh-Feldt", "Lower-bound"), records = listOf(
-                PivotRecord(
-                    mapOf("Within Subjects Effect" to withinFactorName),
-                    mapOf("Mauchly's W" to fmt3(wMauchly), "Approx. Chi-Square" to fmt3(mauchlyChi), "df" to "${mauchlyDf.toInt()}", "Sig." to if (m == 1) "." else ProbabilityDistributions.formatSig(mauchlySig), "Greenhouse-Geisser" to fmt3(epsGG), "Huynh-Feldt" to fmt3(epsHF), "Lower-bound" to fmt3(epsLB))
+
+            // Build orthonormal contrast subspaces for each within-subject term
+            data class WithinTerm(val name: String, val rows: Array<DoubleArray>)
+            val withinTerms = if (useTwoWithin) {
+                val pAFlat = orthonormalHelmertBasis(aLevels)
+                val pA = Array(aLevels - 1) { r -> DoubleArray(aLevels) { c -> pAFlat[r * aLevels + c] } }
+                val uA = arrayOf(DoubleArray(aLevels) { 1.0 / sqrt(aLevels.toDouble()) })
+                val pBFlat = orthonormalHelmertBasis(bLevels)
+                val pB = Array(bLevels - 1) { r -> DoubleArray(bLevels) { c -> pBFlat[r * bLevels + c] } }
+                val uB = arrayOf(DoubleArray(bLevels) { 1.0 / sqrt(bLevels.toDouble()) })
+                listOf(
+                    WithinTerm(withinFactorName, kroneckerRows(pA, uB)),
+                    WithinTerm(secondWithinFactorName!!, kroneckerRows(uA, pB)),
+                    WithinTerm("$withinFactorName * $secondWithinFactorName", kroneckerRows(pA, pB))
                 )
-            ), tableLookStyle = look))
+            } else {
+                val cFlat = orthonormalHelmertBasis(k)
+                val rows = Array(k - 1) { r -> DoubleArray(k) { c -> cFlat[r * k + c] } }
+                listOf(WithinTerm(withinFactorName, rows))
+            }
+
+            // Helper to run Type III within-subjects GLM on an orthonormal contrast subspace C (m x k)
+            fun solveContrast(cRows: Array<DoubleArray>): Triple<DoubleArray, DoubleArray, DoubleArray> {
+                val m = cRows.size
+                // Z (n x m) = Y * C^T
+                val zMat = DoubleArray(n * m)
+                val xtz = DoubleArray(pBtw * m)
+                val ztz = DoubleArray(m * m)
+                for (i in 0 until n) {
+                    val y = allCases[i].y
+                    val zOff = i * m
+                    for (a in 0 until m) {
+                        var s = 0.0
+                        for (j in 0 until k) s += y[j] * cRows[a][j]
+                        zMat[zOff + a] = s
+                    }
+                    val xOff = i * pBtw
+                    for (pIdx in 0 until pBtw) for (a in 0 until m) xtz[pIdx * m + a] += xBtw[xOff + pIdx] * zMat[zOff + a]
+                    for (a in 0 until m) for (b in a until m) ztz[a * m + b] += zMat[zOff + a] * zMat[zOff + b]
+                }
+                for (a in 0 until m) for (b in 0 until a) ztz[a * m + b] = ztz[b * m + a]
+                val bZ = DoubleArray(pBtw * m)
+                for (a in 0 until pBtw) for (d in 0 until m) {
+                    var s = 0.0; for (c in 0 until pBtw) s += invXtXBtw[a * pBtw + c] * xtz[c * m + d]; bZ[a * m + d] = s
+                }
+                val eZ = DoubleArray(m * m)
+                for (a in 0 until m) for (b in a until m) {
+                    var fit = 0.0; for (c in 0 until pBtw) fit += bZ[c * m + a] * xtz[c * m + b]
+                    eZ[a * m + b] = (ztz[a * m + b] - fit).let { if (a == b) it.coerceAtLeast(1e-12) else it }
+                    eZ[b * m + a] = eZ[a * m + b]
+                }
+                Arrays.fill(zMat, 0.0); Arrays.fill(xtz, 0.0); Arrays.fill(ztz, 0.0)
+                return Triple(bZ, eZ, DoubleArray(1) { m.toDouble() })
+            }
+
+            fun ssForBetweenCols(bZ: DoubleArray, cols: IntArray, m: Int): Double {
+                val q = cols.size
+                val subInv = DoubleArray(q * q)
+                for (a in 0 until q) for (b in 0 until q) subInv[a * q + b] = invXtXBtw[cols[a] * pBtw + cols[b]]
+                val invSub = ProbabilityDistributions.invertMatrix(subInv, q) ?: return 0.0
+                var tr = 0.0
+                for (d in 0 until m) {
+                    for (u in 0 until q) for (v in 0 until q) tr += bZ[cols[u] * m + d] * invSub[u * q + v] * bZ[cols[v] * m + d]
+                }
+                return tr.coerceAtLeast(0.0)
+            }
+
+            val mauchlyRecs = mutableListOf<PivotRecord>()
+            val withinRecs = mutableListOf<PivotRecord>()
+
+            for (term in withinTerms) {
+                val m = term.rows.size
+                val (bZ, eZ, _) = solveContrast(term.rows)
+                val sCov = DoubleArray(m * m) { i -> eZ[i] / dfSubjErr }
+                val (eigS, _) = ProbabilityDistributions.jacobiEigenSymmetric(sCov, m)
+                val trS = eigS.sumOf { max(0.0, it) }.coerceAtLeast(1e-12)
+                val trS2 = eigS.sumOf { max(0.0, it).pow(2) }.coerceAtLeast(1e-12)
+                val detS = eigS.fold(1.0) { acc, v -> acc * max(1e-12, v) }
+
+                val wMauchly = if (m == 1) 1.0 else (detS / (trS / m).pow(m)).coerceIn(0.0, 1.0)
+                val fM = (2.0 * m * m + m + 2.0) / (6.0 * m)
+                val mauchlyDf = (0.5 * m * (m + 1) - 1.0).coerceAtLeast(1.0)
+                val mauchlyChi = if (m == 1) 0.0 else -((dfSubjErr) - fM) * ln(max(1e-12, wMauchly))
+                val mauchlySig = if (m == 1) 1.0 else ProbabilityDistributions.pValueChiSquare(mauchlyChi.coerceAtLeast(0.0), mauchlyDf)
+                val epsGG = if (m == 1) 1.0 else ((trS * trS) / (m * trS2)).coerceIn(1.0 / m, 1.0)
+                val epsHF = if (m == 1) 1.0 else (((n * m * epsGG - 2.0) / (m * (n - 1.0 - m * epsGG))).coerceIn(epsGG, 1.0))
+                val epsLB = 1.0 / m
+
+                mauchlyRecs.add(
+                    PivotRecord(
+                        mapOf("Within Subjects Effect" to term.name),
+                        mapOf(
+                            "Mauchly's W" to fmt3(wMauchly),
+                            "Approx. Chi-Square" to fmt3(mauchlyChi),
+                            "df" to "${mauchlyDf.toInt()}",
+                            "Sig." to if (m == 1) "." else ProbabilityDistributions.formatSig(mauchlySig),
+                            "Greenhouse-Geisser" to fmt3(epsGG),
+                            "Huynh-Feldt" to fmt3(epsHF),
+                            "Lower-bound" to fmt3(epsLB)
+                        )
+                    )
+                )
+
+                var ssErrTerm = 0.0
+                for (a in 0 until m) ssErrTerm += eZ[a * m + a]
+                val ssErrSafe = ssErrTerm.coerceAtLeast(1e-12)
+                val dfT = m.toDouble()
+                val dfE = (dfSubjErr * m).coerceAtLeast(1.0)
+
+                // Within effect main / interaction term (Intercept row of Z)
+                val ssTerm = ssForBetweenCols(bZ, intArrayOf(0), m)
+                fun addWithinEffectRows(sourceLabel: String, ssH: Double, dfHBase: Double) {
+                    val fVal = (ssH / dfHBase) / (ssErrSafe / dfE)
+                    val eta = ssH / (ssH + ssErrSafe)
+                    listOf(
+                        Triple("Sphericity Assumed", dfHBase, dfE),
+                        Triple("Greenhouse-Geisser", dfHBase * epsGG, dfE * epsGG),
+                        Triple("Huynh-Feldt", dfHBase * epsHF, dfE * epsHF),
+                        Triple("Lower-bound", dfHBase * epsLB, dfE * epsLB)
+                    ).forEach { (corrName, d1, d2) ->
+                        val ms1 = ssH / d1.coerceAtLeast(1e-6)
+                        val p = ProbabilityDistributions.pValueF(fVal, d1.coerceAtLeast(1.0), d2.coerceAtLeast(1.0))
+                        withinRecs.add(
+                            PivotRecord(
+                                dimensions = mapOf("Source" to sourceLabel, "Correction" to corrName),
+                                metrics = buildMap {
+                                    put("Type III SS", fmt3(ssH)); put("df", fmt2(d1)); put("Mean Square", fmt3(ms1))
+                                    put("F", fmt3(fVal)); put("Sig.", ProbabilityDistributions.formatSig(p))
+                                    if (includeEffectSize) put("Partial Eta²", fmt3(eta))
+                                    if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fVal, d1.coerceAtLeast(1.0), d2.coerceAtLeast(1.0), cleanAlpha)))
+                                    put("Decision (α)", decisionLabel(p, cleanAlpha))
+                                }
+                            )
+                        )
+                    }
+                }
+
+                addWithinEffectRows(term.name, ssTerm, dfT)
+                for (cIdx in covVars.indices) {
+                    val ssCovInt = ssForBetweenCols(bZ, intArrayOf(1 + cIdx), m)
+                    addWithinEffectRows("${term.name} * ${covVars[cIdx].name}", ssCovInt, dfT)
+                }
+                if (bFactor != null && gCount >= 2) {
+                    val btwCols = (1 + covVars.size until pBtw).toList().toIntArray()
+                    val ssBtwInt = ssForBetweenCols(bZ, btwCols, m)
+                    addWithinEffectRows("${term.name} * ${bFactor.name}", ssBtwInt, (gCount - 1) * dfT)
+                }
+
+                withinRecs.add(PivotRecord(mapOf("Source" to "Error(${term.name})", "Correction" to "Sphericity Assumed"), buildMap {
+                    put("Type III SS", fmt3(ssErrSafe)); put("df", fmt2(dfE)); put("Mean Square", fmt3(ssErrSafe / dfE)); put("F", ""); put("Sig.", "")
+                    if (includeEffectSize) put("Partial Eta²", ""); if (includeObservedPower) put("Observed Power", ""); put("Decision (α)", "")
+                }))
+                withinRecs.add(PivotRecord(mapOf("Source" to "Error(${term.name})", "Correction" to "Greenhouse-Geisser"), buildMap {
+                    put("Type III SS", fmt3(ssErrSafe)); put("df", fmt2(dfE * epsGG)); put("Mean Square", fmt3(ssErrSafe / (dfE * epsGG))); put("F", ""); put("Sig.", "")
+                    if (includeEffectSize) put("Partial Eta²", ""); if (includeObservedPower) put("Observed Power", ""); put("Decision (α)", "")
+                }))
+                Arrays.fill(bZ, 0.0); Arrays.fill(eZ, 0.0); Arrays.fill(sCov, 0.0)
+            }
+
+            nodes.add(OutputNode.PivotTableNode(label = "Mauchly's Test of Sphericity", title = "Mauchly's Test of Sphericity", allDimensions = listOf("Within Subjects Effect"), rowDimensions = listOf("Within Subjects Effect"), colDimensions = emptyList(), metricColumns = listOf("Mauchly's W", "Approx. Chi-Square", "df", "Sig.", "Greenhouse-Geisser", "Huynh-Feldt", "Lower-bound"), records = mauchlyRecs, tableLookStyle = look))
             val withinCols = withinRecs.first().metrics.keys.toList()
             nodes.add(OutputNode.PivotTableNode(label = "Tests of Within-Subjects Effects", title = "Tests of Within-Subjects Effects", allDimensions = listOf("Source", "Correction"), rowDimensions = listOf("Source", "Correction"), colDimensions = emptyList(), metricColumns = withinCols, records = withinRecs, tableLookStyle = look))
 
-            if (bFactor != null && gCount >= 2) {
-                val dfBtw = (gCount - 1).toDouble()
-                val msBtw = ssBetween / dfBtw
-                val msSubjErr = ssSubjWithinGrp.coerceAtLeast(1e-12) / dfSubjErr
-                val fBtw = msBtw / msSubjErr
-                val pBtw = ProbabilityDistributions.pValueF(fBtw, dfBtw, dfSubjErr)
-                val etaBtw = ssBetween / (ssBetween + ssSubjWithinGrp).coerceAtLeast(1e-12)
-                val btwRecs = listOf(
-                    PivotRecord(mapOf("Source" to bFactor.name), buildMap {
-                        put("Type III SS", fmt3(ssBetween)); put("df", "${dfBtw.toInt()}"); put("Mean Square", fmt3(msBtw))
-                        put("F", fmt3(fBtw)); put("Sig.", ProbabilityDistributions.formatSig(pBtw))
-                        if (includeEffectSize) put("Partial Eta²", fmt3(etaBtw))
-                        if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fBtw, dfBtw, dfSubjErr, cleanAlpha)))
-                        put("Decision (α)", decisionLabel(pBtw, cleanAlpha))
-                    }),
-                    PivotRecord(mapOf("Source" to "Error"), buildMap {
-                        put("Type III SS", fmt3(ssSubjWithinGrp)); put("df", "${dfSubjErr.toInt()}"); put("Mean Square", fmt3(msSubjErr))
-                        put("F", ""); put("Sig.", ""); if (includeEffectSize) put("Partial Eta²", ""); if (includeObservedPower) put("Observed Power", ""); put("Decision (α)", "")
-                    })
+            // Tests of Within-Subjects Contrasts (Polynomial Linear/Quadratic/Cubic...)
+            if (includeWithinContrasts) {
+                val contrastRecs = mutableListOf<PivotRecord>()
+                fun evalContrast1D(sourceLabel: String, contrastLabel: String, cVec: DoubleArray) {
+                    val (bZ, eZ, _) = solveContrast(arrayOf(cVec))
+                    val ssErrC = eZ[0].coerceAtLeast(1e-12)
+                    val msErrC = ssErrC / dfSubjErr
+                    val ssH = ssForBetweenCols(bZ, intArrayOf(0), 1)
+                    val fV = ssH / msErrC
+                    val pV = ProbabilityDistributions.pValueF(fV, 1.0, dfSubjErr)
+                    val eta = ssH / (ssH + ssErrC)
+                    contrastRecs.add(
+                        PivotRecord(
+                            mapOf("Source" to sourceLabel, "Contrast" to contrastLabel),
+                            buildMap {
+                                put("Type III SS", fmt3(ssH)); put("df", "1"); put("Mean Square", fmt3(ssH))
+                                put("F", fmt3(fV)); put("Sig.", ProbabilityDistributions.formatSig(pV))
+                                if (includeEffectSize) put("Partial Eta²", fmt3(eta))
+                                if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fV, 1.0, dfSubjErr, cleanAlpha)))
+                            }
+                        )
+                    )
+                    if (bFactor != null && gCount >= 2) {
+                        val btwCols = (1 + covVars.size until pBtw).toList().toIntArray()
+                        val ssInt = ssForBetweenCols(bZ, btwCols, 1)
+                        val dfInt = (gCount - 1).toDouble()
+                        val msInt = ssInt / dfInt
+                        val fI = msInt / msErrC
+                        val pI = ProbabilityDistributions.pValueF(fI, dfInt, dfSubjErr)
+                        contrastRecs.add(
+                            PivotRecord(
+                                mapOf("Source" to "$sourceLabel * ${bFactor.name}", "Contrast" to contrastLabel),
+                                buildMap {
+                                    put("Type III SS", fmt3(ssInt)); put("df", "${dfInt.toInt()}"); put("Mean Square", fmt3(msInt))
+                                    put("F", fmt3(fI)); put("Sig.", ProbabilityDistributions.formatSig(pI))
+                                    if (includeEffectSize) put("Partial Eta²", fmt3(ssInt / (ssInt + ssErrC)))
+                                    if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fI, dfInt, dfSubjErr, cleanAlpha)))
+                                }
+                            )
+                        )
+                    }
+                    contrastRecs.add(
+                        PivotRecord(
+                            mapOf("Source" to "Error($sourceLabel)", "Contrast" to contrastLabel),
+                            buildMap {
+                                put("Type III SS", fmt3(ssErrC)); put("df", "${dfSubjErr.toInt()}"); put("Mean Square", fmt3(msErrC))
+                                put("F", ""); put("Sig.", "")
+                                if (includeEffectSize) put("Partial Eta²", "")
+                                if (includeObservedPower) put("Observed Power", "")
+                            }
+                        )
+                    )
+                    Arrays.fill(bZ, 0.0); Arrays.fill(eZ, 0.0)
+                }
+
+                val polyA = orthonormalPolyBasis(aLevels)
+                if (!useTwoWithin) {
+                    polyA.forEach { (cName, aVec) -> evalContrast1D(withinFactorName, cName, aVec) }
+                } else {
+                    val uA = DoubleArray(aLevels) { 1.0 / sqrt(aLevels.toDouble()) }
+                    val uB = DoubleArray(bLevels) { 1.0 / sqrt(bLevels.toDouble()) }
+                    val polyB = orthonormalPolyBasis(bLevels)
+                    polyA.forEach { (cName, aVec) ->
+                        val full = kroneckerRows(arrayOf(aVec), arrayOf(uB)).first()
+                        evalContrast1D(withinFactorName, cName, full)
+                    }
+                    polyB.forEach { (cName, bVec) ->
+                        val full = kroneckerRows(arrayOf(uA), arrayOf(bVec)).first()
+                        evalContrast1D(secondWithinFactorName!!, cName, full)
+                    }
+                    polyA.forEach { (aName, aVec) ->
+                        polyB.forEach { (bName, bVec) ->
+                            val full = kroneckerRows(arrayOf(aVec), arrayOf(bVec)).first()
+                            evalContrast1D("$withinFactorName * ${secondWithinFactorName!!}", "$aName * $bName", full)
+                        }
+                    }
+                }
+                if (contrastRecs.isNotEmpty()) {
+                    nodes.add(
+                        OutputNode.PivotTableNode(
+                            label = "Tests of Within-Subjects Contrasts",
+                            title = "Tests of Within-Subjects Contrasts (Polynomial)",
+                            allDimensions = listOf("Source", "Contrast"),
+                            rowDimensions = listOf("Source", "Contrast"),
+                            colDimensions = emptyList(),
+                            metricColumns = contrastRecs.first().metrics.keys.toList(),
+                            records = contrastRecs,
+                            tableLookStyle = look
+                        )
+                    )
+                }
+            }
+
+            // Between-Subjects Effects (Intercept, Covariates, Between Factor, Error)
+            if ((bFactor != null && gCount >= 2) || covVars.isNotEmpty()) {
+                val uMean = arrayOf(DoubleArray(k) { 1.0 / sqrt(k.toDouble()) })
+                val (bZ, eZ, _) = solveContrast(uMean)
+                val ssSubjErr = eZ[0].coerceAtLeast(1e-12)
+                val msSubjErr = ssSubjErr / dfSubjErr
+                val btwRecs = mutableListOf<PivotRecord>()
+                fun addBtwRow(src: String, cols: IntArray) {
+                    val ssH = ssForBetweenCols(bZ, cols, 1)
+                    val dfH = cols.size.toDouble()
+                    val msH = ssH / dfH
+                    val fH = msH / msSubjErr
+                    val pH = ProbabilityDistributions.pValueF(fH, dfH, dfSubjErr)
+                    val eta = ssH / (ssH + ssSubjErr)
+                    btwRecs.add(
+                        PivotRecord(
+                            mapOf("Source" to src),
+                            buildMap {
+                                put("Type III SS", fmt3(ssH)); put("df", "${dfH.toInt()}"); put("Mean Square", fmt3(msH))
+                                put("F", fmt3(fH)); put("Sig.", ProbabilityDistributions.formatSig(pH))
+                                if (includeEffectSize) put("Partial Eta²", fmt3(eta))
+                                if (includeObservedPower) put("Observed Power", fmt3(observedPowerF(fH, dfH, dfSubjErr, cleanAlpha)))
+                                put("Decision (α)", decisionLabel(pH, cleanAlpha))
+                            }
+                        )
+                    )
+                }
+                addBtwRow("Intercept", intArrayOf(0))
+                for (cIdx in covVars.indices) addBtwRow(covVars[cIdx].name, intArrayOf(1 + cIdx))
+                if (bFactor != null && gCount >= 2) {
+                    addBtwRow(bFactor.name, (1 + covVars.size until pBtw).toList().toIntArray())
+                }
+                btwRecs.add(
+                    PivotRecord(
+                        mapOf("Source" to "Error"),
+                        buildMap {
+                            put("Type III SS", fmt3(ssSubjErr)); put("df", "${dfSubjErr.toInt()}"); put("Mean Square", fmt3(msSubjErr))
+                            put("F", ""); put("Sig.", ""); if (includeEffectSize) put("Partial Eta²", ""); if (includeObservedPower) put("Observed Power", ""); put("Decision (α)", "")
+                        }
+                    )
                 )
                 nodes.add(OutputNode.PivotTableNode(label = "Tests of Between-Subjects Effects", title = "Tests of Between-Subjects Effects", allDimensions = listOf("Source"), rowDimensions = listOf("Source"), colDimensions = emptyList(), metricColumns = btwRecs.first().metrics.keys.toList(), records = btwRecs, tableLookStyle = look))
+                Arrays.fill(bZ, 0.0); Arrays.fill(eZ, 0.0)
             }
 
             if (includePairwiseBonferroni) {
@@ -1157,7 +1825,7 @@ object ClusterAndGlmEngine {
                 for (i in 0 until k) {
                     for (j in 0 until k) {
                         if (i == j) continue
-                        val diffs = DoubleArray(n) { rIdx -> allRows[rIdx][i] - allRows[rIdx][j] }
+                        val diffs = DoubleArray(n) { rIdx -> allCases[rIdx].y[i] - allCases[rIdx].y[j] }
                         val md = diffs.average()
                         var ssd = 0.0; for (d in diffs) ssd += (d - md) * (d - md)
                         val se = sqrt((ssd / (n - 1).coerceAtLeast(1)) / n).coerceAtLeast(1e-12)
@@ -1168,40 +1836,59 @@ object ClusterAndGlmEngine {
                         val star = if (adjP < cleanAlpha) "*" else ""
                         pwRecs.add(
                             PivotRecord(
-                                mapOf("(I) $withinFactorName" to wVars[i].name, "(J) $withinFactorName" to wVars[j].name),
+                                mapOf("(I) Measure" to wVars[i].name, "(J) Measure" to wVars[j].name),
                                 mapOf("Mean Diff. (I-J)" to "${fmt3(md)}$star", "Std. Error" to fmt3(se), "Sig. (Bonferroni)" to ProbabilityDistributions.formatSig(adjP), "CI Lower" to fmt3(md - tCritBonf * se), "CI Upper" to fmt3(md + tCritBonf * se))
                             )
                         )
                         Arrays.fill(diffs, 0.0)
                     }
                 }
-                nodes.add(OutputNode.PivotTableNode(label = "Pairwise Comparisons ($withinFactorName)", title = "Pairwise Comparisons (Bonferroni Adjusted)", allDimensions = listOf("(I) $withinFactorName", "(J) $withinFactorName"), rowDimensions = listOf("(I) $withinFactorName", "(J) $withinFactorName"), colDimensions = emptyList(), metricColumns = listOf("Mean Diff. (I-J)", "Std. Error", "Sig. (Bonferroni)", "CI Lower", "CI Upper"), records = pwRecs, tableLookStyle = look))
+                nodes.add(OutputNode.PivotTableNode(label = "Pairwise Comparisons ($withinFactorName)", title = "Pairwise Comparisons (Bonferroni Adjusted)", allDimensions = listOf("(I) Measure", "(J) Measure"), rowDimensions = listOf("(I) Measure", "(J) Measure"), colDimensions = emptyList(), metricColumns = listOf("Mean Diff. (I-J)", "Std. Error", "Sig. (Bonferroni)", "CI Lower", "CI Upper"), records = pwRecs, tableLookStyle = look))
             }
 
-            // Profile Line Chart (supports Between-Subjects factor series if provided!)
-            val profileSeries = groups.map { (gKey, gRows) ->
-                val gLbl = if (bFactor != null) bFactor.formatValue(gKey, true) else "Estimated Marginal Mean"
-                val vals = (0 until k).map { j -> gRows.map { it[j] }.average() }
-                ChartBarSeries(gLbl, vals)
-            }
-            nodes.add(
-                OutputNode.ChartNode(
-                    label = "Profile Plot ($withinFactorName)",
-                    chartSpec = ChartSpec(
-                        chartType = ChartType.LINE,
-                        title = "Profile Plot: Estimated Marginal Means",
-                        xAxisLabel = withinFactorName,
-                        yAxisLabel = "Estimated Marginal Mean",
-                        categories = wVars.map { it.name },
-                        series = profileSeries
+            // Profile Line Chart (2-way Within interaction OR Within x Between-Subjects series)
+            if (useTwoWithin) {
+                val profSeries = (0 until bLevels).map { bIdx ->
+                    val vals = (0 until aLevels).map { aIdx -> timeMeans[aIdx * bLevels + bIdx] }
+                    ChartBarSeries("${secondWithinFactorName} ${bIdx + 1}", vals)
+                }
+                nodes.add(
+                    OutputNode.ChartNode(
+                        label = "Profile Plot ($withinFactorName * $secondWithinFactorName)",
+                        chartSpec = ChartSpec(
+                            chartType = ChartType.LINE,
+                            title = "Profile Plot: $withinFactorName * $secondWithinFactorName",
+                            xAxisLabel = withinFactorName,
+                            yAxisLabel = "Estimated Marginal Mean",
+                            categories = (1..aLevels).map { "$withinFactorName $it" },
+                            series = profSeries
+                        )
                     )
                 )
-            )
-
-            Arrays.fill(cMat, 0.0); Arrays.fill(sTilde, 0.0)
+            } else {
+                val profileSeries = groupKeys.map { gKey ->
+                    val gRows = allCases.filter { it.groupKey == gKey }
+                    val gLbl = if (bFactor != null) bFactor.formatValue(gKey, true) else "Estimated Marginal Mean"
+                    val vals = (0 until k).map { j -> gRows.map { it.y[j] }.average() }
+                    ChartBarSeries(gLbl, vals)
+                }
+                nodes.add(
+                    OutputNode.ChartNode(
+                        label = "Profile Plot ($withinFactorName)",
+                        chartSpec = ChartSpec(
+                            chartType = ChartType.LINE,
+                            title = "Profile Plot: Estimated Marginal Means",
+                            xAxisLabel = withinFactorName,
+                            yAxisLabel = "Estimated Marginal Mean",
+                            categories = wVars.map { it.name },
+                            series = profileSeries
+                        )
+                    )
+                )
+            }
         } finally {
-            groups.forEach { (_, list) -> list.forEach { Arrays.fill(it, 0.0) } }
-            Arrays.fill(timeMeans, 0.0); Arrays.fill(cov, 0.0)
+            allCases.forEach { Arrays.fill(it.y, 0.0); Arrays.fill(it.covs, 0.0) }
+            Arrays.fill(timeMeans, 0.0); Arrays.fill(xBtw, 0.0); Arrays.fill(xtxBtw, 0.0)
             MemoryResourceGuard.releaseAfterProcedure()
         }
         return OutputSection(title = "GLM Repeated Measures", nodes = nodes)
@@ -1211,3 +1898,4 @@ object ClusterAndGlmEngine {
     private fun fmt2(v: Double) = com.example.model.formatCleanDecimal(v, 2)
     private fun fmt3(v: Double) = com.example.model.formatCleanDecimal(v, 3)
 }
+

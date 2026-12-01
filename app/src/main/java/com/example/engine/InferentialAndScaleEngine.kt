@@ -2669,7 +2669,8 @@ object InferentialAndScaleEngine {
         pearsonBiasAdjustment: Boolean = false,
         spearmanCiMethod: SpearmanCiMethod = SpearmanCiMethod.FIELLER,
         options: AppOptions,
-        syntaxUsed: String
+        syntaxUsed: String,
+        withVarNames: List<String> = emptyList()
     ): OutputSection {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val cleanAlpha = (alpha ?: options.defaultAlpha).coerceIn(0.001, 0.5)
@@ -2678,20 +2679,26 @@ object InferentialAndScaleEngine {
         val ciLbl = ciPercentLabel(effCiLevel)
         val highSigAlpha = min(0.01, cleanAlpha / 5.0)
         val isListwise = excludeListwise ?: !options.defaultMissingPairwise
-        val vars = varNames.mapNotNull { dataset.getVariable(it) }
+        val rowVars = varNames.mapNotNull { dataset.getVariable(it) }
+        val isRectangular = withVarNames.isNotEmpty()
+        val colVars = if (isRectangular) withVarNames.mapNotNull { dataset.getVariable(it) } else rowVars
+        val allDistinctVars = (rowVars + colVars).distinctBy { it.name }
         val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Correlations"))
         if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
 
-        val colArrays = vars.map { dataset.getNumericColumn(it.name) }
+        val colMap = allDistinctVars.associate { it.name to dataset.getNumericColumn(it.name) }
+        val rowArrays = rowVars.map { colMap.getValue(it.name) }
+        val colArrays = colVars.map { colMap.getValue(it.name) }
+        val allArrays = allDistinctVars.map { colMap.getValue(it.name) }
         val rawActiveIdx = dataset.getActiveIndices()
-        val activeIdx = if (isListwise && vars.size > 1) {
-            rawActiveIdx.filter { rowIdx -> colArrays.all { col -> !col[rowIdx].isNaN() } }.toIntArray()
+        val activeIdx = if (isListwise && allArrays.size > 1) {
+            rawActiveIdx.filter { rowIdx -> allArrays.all { col -> !col[rowIdx].isNaN() } }.toIntArray()
         } else rawActiveIdx
         val activeCount = activeIdx.size
 
-        if (includeDescriptives && vars.isNotEmpty()) {
-            val descRecs = vars.mapIndexed { i, v ->
-                val col = colArrays[i]
+        if (includeDescriptives && allDistinctVars.isNotEmpty()) {
+            val descRecs = allDistinctVars.mapIndexed { i, v ->
+                val col = allArrays[i]
                 var cnt = 0; var sum = 0.0
                 for (pos in 0 until activeCount) {
                     val x = col[activeIdx[pos]]
@@ -2709,21 +2716,23 @@ object InferentialAndScaleEngine {
             nodes.add(OutputNode.PivotTableNode(label = "Descriptive Statistics", title = "Descriptive Statistics", allDimensions = listOf("Variable"), rowDimensions = listOf("Variable"), colDimensions = emptyList(), metricColumns = listOf("Mean", "Std. Deviation", "N"), records = descRecs, tableLookStyle = look))
         }
 
-        var bufX = DoubleArray(activeCount)
-        var bufY = DoubleArray(activeCount)
+        val bufX = DoubleArray(activeCount)
+        val bufY = DoubleArray(activeCount)
         val ciRecords = mutableListOf<PivotRecord>()
         try {
-            val k = vars.size
+            val kRow = rowVars.size
+            val kCol = colVars.size
             for (coef in coefficients) {
                 val recs = mutableListOf<PivotRecord>()
-                for (i in 0 until k) {
-                    val viHeader = vars[i].displayHeader(options.outputVarDisplay)
-                    val colI = colArrays[i]
-                    for (j in 0 until k) {
-                        val hideUpper = showLowerTriangleOnly && j > i
-                        val hideDiag = !showDiagonal && i == j
+                for (i in 0 until kRow) {
+                    val viHeader = rowVars[i].displayHeader(options.outputVarDisplay)
+                    val colI = rowArrays[i]
+                    for (j in 0 until kCol) {
+                        val sameVar = rowVars[i].name == colVars[j].name
+                        val hideUpper = !isRectangular && showLowerTriangleOnly && j > i
+                        val hideDiag = !showDiagonal && sameVar
                         if (hideDiag) continue
-                        val vjHeader = vars[j].displayHeader(options.outputVarDisplay)
+                        val vjHeader = colVars[j].displayHeader(options.outputVarDisplay)
                         val colJ = colArrays[j]
                         var n = 0
                         for (pos in 0 until activeCount) {
@@ -2737,7 +2746,7 @@ object InferentialAndScaleEngine {
                                 n++
                             }
                         }
-                        val (rVal, pVal) = if (i == j) {
+                        val (rVal, pVal) = if (sameVar) {
                             1.0 to 0.0
                         } else if (n < 3) {
                             Double.NaN to Double.NaN
@@ -2762,7 +2771,8 @@ object InferentialAndScaleEngine {
                             }
                         }
 
-                        if (estimateConfidenceIntervals && j < i && n >= 4 && !rVal.isNaN() && abs(rVal) < 0.999999) {
+                        val emitCiPair = if (isRectangular) !sameVar else (j < i)
+                        if (estimateConfidenceIntervals && emitCiPair && n >= 4 && !rVal.isNaN() && abs(rVal) < 0.999999) {
                             val zCrit = ProbabilityDistributions.normalInv(1.0 - ciAlpha / 2.0)
                             val zr = 0.5 * kotlin.math.ln((1.0 + rVal) / (1.0 - rVal))
                             val biasCorr = if (coef == CorrCoefficient.PEARSON && pearsonBiasAdjustment) rVal / (2.0 * (n - 1).coerceAtLeast(1)) else 0.0
@@ -2784,7 +2794,7 @@ object InferentialAndScaleEngine {
                             }
                             ciRecords.add(
                                 PivotRecord(
-                                    dimensions = mapOf("Pair" to "${vars[i].name} - ${vars[j].name}", "Coefficient" to coef.label),
+                                    dimensions = mapOf("Pair" to "${rowVars[i].name} - ${colVars[j].name}", "Coefficient" to coef.label),
                                     metrics = mapOf(
                                         "r" to fmt3(rVal),
                                         "$ciLbl CI Lower" to fmt3(ciLo),
@@ -2806,15 +2816,15 @@ object InferentialAndScaleEngine {
                             continue
                         }
 
-                        val star = if (flagSignificant && i != j && !pVal.isNaN()) {
+                        val star = if (flagSignificant && !sameVar && !pVal.isNaN()) {
                             when {
                                 pVal < highSigAlpha -> "**"
                                 pVal < cleanAlpha -> "*"
                                 else -> ""
                             }
                         } else ""
-                        val rStr = if (i == j) "1" else if (rVal.isNaN()) "." else "${fmt3(rVal)}$star"
-                        val pStr = if (i == j || pVal.isNaN()) "" else ProbabilityDistributions.formatSig(pVal)
+                        val rStr = if (sameVar) "1" else if (rVal.isNaN()) "." else "${fmt3(rVal)}$star"
+                        val pStr = if (sameVar || pVal.isNaN()) "" else ProbabilityDistributions.formatSig(pVal)
                         recs.add(PivotRecord(mapOf("Variable" to viHeader, "Column" to vjHeader, "Stat" to "Correlation"), mapOf("Value" to rStr)))
                         recs.add(PivotRecord(mapOf("Variable" to viHeader, "Column" to vjHeader, "Stat" to if (twoTailed) "Sig. (2-tailed)" else "Sig. (1-tailed)"), mapOf("Value" to pStr)))
                         if (includeCovariances && coef == CorrCoefficient.PEARSON) {
@@ -3053,7 +3063,7 @@ object InferentialAndScaleEngine {
         return if (twoTailed) p2 else p2 / 2.0
     }
 
-    /** 4b. Compare Means > Means... (Subgroup Means, Optional ANOVA Table, Test for Linearity & Measures of Association) */
+    /** 4b. Compare Means > Means... (Subgroup Means with optional Layer 2, Cell Stats, ANOVA Table, Linearity & Measures of Association) */
     fun runCompareMeansSubgroups(
         dataset: Dataset,
         depVarNames: List<String>,
@@ -3062,13 +3072,65 @@ object InferentialAndScaleEngine {
         includeAnova: Boolean = false,
         includeLinearity: Boolean = false,
         options: AppOptions,
-        syntaxUsed: String
+        syntaxUsed: String,
+        secondGroupVarName: String? = null,
+        selectedStats: Set<String> = setOf("MEAN", "N", "STDDEV", "MEDIAN", "MIN", "MAX")
     ): OutputSection {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val cleanAlpha = (alpha ?: options.defaultAlpha).coerceIn(0.001, 0.5)
         val depVars = depVarNames.mapNotNull { dataset.getVariable(it) }
         val groupVar = dataset.getVariable(groupVarName)
             ?: return OutputSection(title = "Means", nodes = listOf(OutputNode.TextNode(title = "Error", body = "Grouping variable not found.")))
+        val layer2Var = secondGroupVarName?.takeIf { it.isNotBlank() && it != groupVarName }?.let { dataset.getVariable(it) }
+
+        val statOrder = listOf(
+            "MEAN" to "Mean",
+            "N" to "N",
+            "STDDEV" to "Std. Deviation",
+            "MEDIAN" to "Median",
+            "SEMEAN" to "Std. Error of Mean",
+            "SUM" to "Sum",
+            "MIN" to "Minimum",
+            "MAX" to "Maximum",
+            "RANGE" to "Range",
+            "VARIANCE" to "Variance"
+        )
+        val activeStatPairs = statOrder.filter { it.first in selectedStats }
+            .ifEmpty { listOf("MEAN" to "Mean", "N" to "N", "STDDEV" to "Std. Deviation") }
+        val metricCols = activeStatPairs.map { it.second }
+
+        fun buildCellMetrics(rawVals: List<Double>): Map<String, String> {
+            val arr = rawVals.toDoubleArray()
+            Arrays.sort(arr)
+            val n = arr.size
+            val sum = arr.sum()
+            val mean = if (n > 0) sum / n else 0.0
+            var m2 = 0.0
+            for (v in arr) m2 += (v - mean) * (v - mean)
+            val variance = if (n >= 2) m2 / (n - 1) else Double.NaN
+            val sd = if (!variance.isNaN()) sqrt(variance) else Double.NaN
+            val seMean = if (!sd.isNaN()) sd / sqrt(n.toDouble()) else Double.NaN
+            val med = percentile(arr, 0.5)
+            val minV = arr.first()
+            val maxV = arr.last()
+            val out = LinkedHashMap<String, String>(activeStatPairs.size)
+            for ((code, colName) in activeStatPairs) {
+                out[colName] = when (code) {
+                    "MEAN" -> fmt3(mean)
+                    "N" -> n.toString()
+                    "STDDEV" -> if (sd.isNaN()) "." else fmt3(sd)
+                    "MEDIAN" -> fmt3(med)
+                    "SEMEAN" -> if (seMean.isNaN()) "." else fmt3(seMean)
+                    "SUM" -> fmt2(sum)
+                    "MIN" -> fmt2(minV)
+                    "MAX" -> fmt2(maxV)
+                    "RANGE" -> fmt2(maxV - minV)
+                    "VARIANCE" -> if (variance.isNaN()) "." else fmt3(variance)
+                    else -> "."
+                }
+            }
+            return out
+        }
 
         val activeRows = dataset.activeCases()
         val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Means"))
@@ -3084,9 +3146,17 @@ object InferentialAndScaleEngine {
                 EngineCancellation.checkInterrupt(0)
                 val dvHeader = dv.displayHeader(options.outputVarDisplay)
                 val gvHeader = groupVar.displayHeader(options.outputVarDisplay)
-                val pairLabel = "$dvHeader * $gvHeader"
+                val l2Header = layer2Var?.displayHeader(options.outputVarDisplay)
+                val pairLabel = if (l2Header != null) "$dvHeader * $gvHeader * $l2Header" else "$dvHeader * $gvHeader"
 
-                data class GroupBucket(val rawKey: String, val label: String, val xCode: Double?, val vals: MutableList<Double> = mutableListOf())
+                data class SubBucket(val rawKey: String, val label: String, val xCode: Double?, val vals: MutableList<Double> = mutableListOf())
+                data class GroupBucket(
+                    val rawKey: String,
+                    val label: String,
+                    val xCode: Double?,
+                    val vals: MutableList<Double> = mutableListOf(),
+                    val subBuckets: LinkedHashMap<String, SubBucket> = linkedMapOf()
+                )
                 val buckets = linkedMapOf<String, GroupBucket>()
                 var includedN = 0
                 for (idx in activeRows.indices) {
@@ -3094,7 +3164,9 @@ object InferentialAndScaleEngine {
                     val row = activeRows[idx]
                     val gRaw = row[groupVar.name]
                     val dRaw = row[dv.name]
+                    val l2Raw = layer2Var?.let { row[it.name] }
                     if (groupVar.isMissingValue(gRaw) || dv.isMissingValue(dRaw)) continue
+                    if (layer2Var != null && layer2Var.isMissingValue(l2Raw)) continue
                     val dVal = com.example.model.toLocalizedDoubleOrNull(dRaw) ?: continue
                     val gKey = gRaw.orEmpty().trim()
                     val b = buckets.getOrPut(gKey) {
@@ -3105,6 +3177,17 @@ object InferentialAndScaleEngine {
                         )
                     }
                     b.vals.add(dVal)
+                    if (layer2Var != null) {
+                        val sKey = l2Raw.orEmpty().trim()
+                        val sb = b.subBuckets.getOrPut(sKey) {
+                            SubBucket(
+                                rawKey = sKey,
+                                label = layer2Var.formatValue(sKey, true),
+                                xCode = com.example.model.toLocalizedDoubleOrNull(sKey)
+                            )
+                        }
+                        sb.vals.add(dVal)
+                    }
                     includedN++
                 }
                 val totalN = activeRows.size
@@ -3131,47 +3214,49 @@ object InferentialAndScaleEngine {
 
                 val allVals = ArrayList<Double>(includedN)
                 orderedBuckets.forEach { b ->
-                    val arr = b.vals.toDoubleArray()
-                    Arrays.sort(arr)
-                    val n = arr.size
-                    val mean = arr.average()
-                    var m2 = 0.0
-                    for (v in arr) m2 += (v - mean) * (v - mean)
-                    val sd = if (n >= 2) sqrt(m2 / (n - 1)) else Double.NaN
-                    val med = percentile(arr, 0.5)
-                    reportRecs.add(
-                        PivotRecord(
-                            dimensions = mapOf("Dependent" to dvHeader, "Group" to b.label),
-                            metrics = mapOf(
-                                "Mean" to fmt3(mean),
-                                "N" to n.toString(),
-                                "Std. Deviation" to if (sd.isNaN()) "." else fmt3(sd),
-                                "Median" to fmt3(med),
-                                "Minimum" to fmt2(arr.first()),
-                                "Maximum" to fmt2(arr.last())
+                    if (layer2Var != null) {
+                        val orderedSubs = if (layer2Var.type.isNumericLike) {
+                            b.subBuckets.values.sortedWith(compareBy({ it.xCode ?: Double.MAX_VALUE }, { it.label }))
+                        } else {
+                            b.subBuckets.values.sortedBy { it.label }
+                        }
+                        orderedSubs.forEach { sb ->
+                            reportRecs.add(
+                                PivotRecord(
+                                    dimensions = mapOf("Dependent" to dvHeader, "Group" to b.label, "Layer 2" to sb.label),
+                                    metrics = buildCellMetrics(sb.vals)
+                                )
+                            )
+                        }
+                        reportRecs.add(
+                            PivotRecord(
+                                dimensions = mapOf("Dependent" to dvHeader, "Group" to b.label, "Layer 2" to "Total"),
+                                metrics = buildCellMetrics(b.vals)
                             )
                         )
-                    )
+                    } else {
+                        reportRecs.add(
+                            PivotRecord(
+                                dimensions = mapOf("Dependent" to dvHeader, "Group" to b.label),
+                                metrics = buildCellMetrics(b.vals)
+                            )
+                        )
+                    }
                     allVals.addAll(b.vals)
                 }
 
                 val allArr = allVals.toDoubleArray()
-                Arrays.sort(allArr)
                 val grandMean = allArr.average()
                 var ssTotal = 0.0
                 for (v in allArr) ssTotal += (v - grandMean) * (v - grandMean)
-                val grandSd = if (allArr.size >= 2) sqrt(ssTotal / (allArr.size - 1)) else Double.NaN
                 reportRecs.add(
                     PivotRecord(
-                        dimensions = mapOf("Dependent" to dvHeader, "Group" to "Total"),
-                        metrics = mapOf(
-                            "Mean" to fmt3(grandMean),
-                            "N" to allArr.size.toString(),
-                            "Std. Deviation" to if (grandSd.isNaN()) "." else fmt3(grandSd),
-                            "Median" to fmt3(percentile(allArr, 0.5)),
-                            "Minimum" to fmt2(allArr.first()),
-                            "Maximum" to fmt2(allArr.last())
-                        ),
+                        dimensions = if (layer2Var != null) {
+                            mapOf("Dependent" to dvHeader, "Group" to "Total", "Layer 2" to "")
+                        } else {
+                            mapOf("Dependent" to dvHeader, "Group" to "Total")
+                        },
+                        metrics = buildCellMetrics(allVals),
                         isTotalRow = true
                     )
                 )
@@ -3314,14 +3399,23 @@ object InferentialAndScaleEngine {
             )
         }
         if (reportRecs.isNotEmpty()) {
+            val dims = if (layer2Var != null) listOf("Dependent", "Group", "Layer 2") else listOf("Dependent", "Group")
+            val subtitleStr = if (layer2Var != null) {
+                "Factors: ${groupVar.displayHeader(options.outputVarDisplay)} × ${layer2Var.displayHeader(options.outputVarDisplay)}"
+            } else ""
             nodes.add(
                 OutputNode.PivotTableNode(
                     label = "Report",
-                    title = "Report: Means by ${groupVar.displayHeader(options.outputVarDisplay)}",
-                    allDimensions = listOf("Dependent", "Group"),
-                    rowDimensions = listOf("Dependent", "Group"),
+                    title = if (layer2Var != null) {
+                        "Report: Means by ${groupVar.displayHeader(options.outputVarDisplay)} * ${layer2Var.displayHeader(options.outputVarDisplay)}"
+                    } else {
+                        "Report: Means by ${groupVar.displayHeader(options.outputVarDisplay)}"
+                    },
+                    subtitle = subtitleStr,
+                    allDimensions = dims,
+                    rowDimensions = dims,
                     colDimensions = emptyList(),
-                    metricColumns = listOf("Mean", "N", "Std. Deviation", "Median", "Minimum", "Maximum"),
+                    metricColumns = metricCols,
                     records = reportRecs,
                     tableLookStyle = look
                 )

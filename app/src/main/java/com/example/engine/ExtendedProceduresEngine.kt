@@ -6,6 +6,7 @@ import com.example.model.ChartSpec
 import com.example.model.ChartType
 import com.example.model.CompactRowMap
 import com.example.model.Dataset
+import com.example.model.DendrogramMerge
 import com.example.model.MeasurementLevel
 import com.example.model.OutputNode
 import com.example.model.OutputSection
@@ -49,14 +50,24 @@ enum class CurveModelType(val label: String) {
 
 enum class HierarchicalLinkage(val label: String) {
     BETWEEN_GROUPS("Between-groups linkage"),
+    WITHIN_GROUP("Within-group linkage"),
     NEAREST_NEIGHBOR("Nearest neighbor (Single)"),
     FURTHEST_NEIGHBOR("Furthest neighbor (Complete)"),
+    CENTROID("Centroid clustering"),
+    MEDIAN("Median clustering"),
     WARD("Ward's method")
 }
 
 enum class HierarchicalDistance(val label: String) {
     SQUARED_EUCLIDEAN("Squared Euclidean distance"),
     EUCLIDEAN("Euclidean distance")
+}
+
+enum class HierarchicalTransform(val label: String) {
+    NONE("None"),
+    Z_SCORES("Z scores"),
+    RANGE_0_1("Range 0 to 1"),
+    RANGE_MINUS1_TO_1("Range -1 to 1")
 }
 
 object ExtendedProceduresEngine {
@@ -333,8 +344,36 @@ object ExtendedProceduresEngine {
         models: Set<CurveModelType>,
         includePlot: Boolean,
         options: AppOptions,
-        syntaxUsed: String
-    ): OutputSection {
+        syntaxUsed: String,
+        includeConstant: Boolean = true,
+        displayAnovaTable: Boolean = false
+    ): OutputSection = runCurveEstimationWithSave(
+        dataset = dataset,
+        depVarName = depVarName,
+        indepVarName = indepVarName,
+        models = models,
+        includePlot = includePlot,
+        options = options,
+        syntaxUsed = syntaxUsed,
+        includeConstant = includeConstant,
+        displayAnovaTable = displayAnovaTable,
+        savePredicted = false,
+        saveResiduals = false
+    ).section
+
+    fun runCurveEstimationWithSave(
+        dataset: Dataset,
+        depVarName: String,
+        indepVarName: String?,
+        models: Set<CurveModelType>,
+        includePlot: Boolean,
+        options: AppOptions,
+        syntaxUsed: String,
+        includeConstant: Boolean = true,
+        displayAnovaTable: Boolean = false,
+        savePredicted: Boolean = false,
+        saveResiduals: Boolean = false
+    ): ProcedureWithDatasetResult {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val yDef = dataset.getVariable(depVarName) ?: error("Dependent variable not found")
         val xDef = indepVarName?.let { dataset.getVariable(it) }
@@ -344,6 +383,7 @@ object ExtendedProceduresEngine {
 
         val xBuf = PrimitiveDoubleBuffer(activeIdx.size.coerceAtLeast(16))
         val yBuf = PrimitiveDoubleBuffer(activeIdx.size.coerceAtLeast(16))
+        val rowBuf = PrimitiveIntBuffer(activeIdx.size.coerceAtLeast(16))
         for (k in activeIdx.indices) {
             EngineCancellation.checkInterrupt(k)
             val rIdx = activeIdx[k]
@@ -352,17 +392,20 @@ object ExtendedProceduresEngine {
             if (!yv.isNaN() && !xv.isNaN()) {
                 xBuf.add(xv)
                 yBuf.add(yv)
+                rowBuf.add(rIdx)
             }
         }
         val xs = xBuf.toDoubleArray()
         val ys = yBuf.toDoubleArray()
+        val validRowIdx = rowBuf.toIntArray()
         require(xs.size >= 4) { "At least 4 valid paired observations are required for Curve Estimation." }
 
         val chosenModels = models.ifEmpty { setOf(CurveModelType.LINEAR, CurveModelType.QUADRATIC, CurveModelType.EXPONENTIAL) }
         val modelRecords = mutableListOf<PivotRecord>()
+        val anovaRecords = mutableListOf<PivotRecord>()
         val fittedSeries = mutableListOf<ChartBarSeries>()
+        var firstFit: CurveFitResult? = null
 
-        // Sample 12 evenly spaced x grid points for curve comparison chart
         var minX = xs[0]; var maxX = xs[0]
         for (v in xs) { if (v < minX) minX = v; if (v > maxX) maxX = v }
         val gridCount = 12
@@ -370,7 +413,8 @@ object ExtendedProceduresEngine {
 
         for (mdl in chosenModels) {
             EngineCancellation.checkInterrupt(mdl.ordinal)
-            val fit = fitCurveModel(xs, ys, mdl) ?: continue
+            val fit = fitCurveModel(xs, ys, mdl, includeConstant) ?: continue
+            if (firstFit == null) firstFit = fit
             modelRecords.add(
                 PivotRecord(
                     dimensions = mapOf("Equation" to mdl.label),
@@ -380,13 +424,52 @@ object ExtendedProceduresEngine {
                         "df1" to fit.df1.toString(),
                         "df2" to fit.df2.toString(),
                         "Sig." to ProbabilityDistributions.formatSig(fit.sig),
-                        "Constant" to fmt3(fit.b0),
+                        "Constant" to (fit.b0?.let { fmt3(it) } ?: "."),
                         "b1" to fmt3(fit.b1),
                         "b2" to (fit.b2?.let { fmt3(it) } ?: "."),
                         "b3" to (fit.b3?.let { fmt3(it) } ?: ".")
                     )
                 )
             )
+            if (displayAnovaTable) {
+                anovaRecords.add(
+                    PivotRecord(
+                        dimensions = mapOf("Equation" to mdl.label, "Source" to "Regression"),
+                        metrics = mapOf(
+                            "Sum of Squares" to fmt3(fit.ssr),
+                            "df" to fit.df1.toString(),
+                            "Mean Square" to fmt3(fit.ssr / fit.df1.coerceAtLeast(1)),
+                            "F" to fmt3(fit.fStat),
+                            "Sig." to ProbabilityDistributions.formatSig(fit.sig)
+                        )
+                    )
+                )
+                anovaRecords.add(
+                    PivotRecord(
+                        dimensions = mapOf("Equation" to mdl.label, "Source" to "Residual"),
+                        metrics = mapOf(
+                            "Sum of Squares" to fmt3(fit.sse),
+                            "df" to fit.df2.toString(),
+                            "Mean Square" to fmt3(fit.sse / fit.df2.coerceAtLeast(1)),
+                            "F" to "",
+                            "Sig." to ""
+                        )
+                    )
+                )
+                anovaRecords.add(
+                    PivotRecord(
+                        dimensions = mapOf("Equation" to mdl.label, "Source" to "Total"),
+                        metrics = mapOf(
+                            "Sum of Squares" to fmt3(fit.sst),
+                            "df" to (fit.df1 + fit.df2).toString(),
+                            "Mean Square" to "",
+                            "F" to "",
+                            "Sig." to ""
+                        ),
+                        isTotalRow = true
+                    )
+                )
+            }
             if (includePlot) {
                 fittedSeries.add(
                     ChartBarSeries(
@@ -397,13 +480,45 @@ object ExtendedProceduresEngine {
             }
         }
 
+        var updatedDs: Dataset? = null
+        val savedNames = mutableListOf<String>()
+        if ((savePredicted || saveResiduals) && firstFit != null) {
+            var dsWork = dataset
+            val rowToPred = HashMap<Int, String>(validRowIdx.size * 2)
+            val rowToRes = HashMap<Int, String>(validRowIdx.size * 2)
+            for (i in validRowIdx.indices) {
+                val pVal = firstFit.predict(xs[i])
+                if (!pVal.isNaN() && !pVal.isInfinite()) {
+                    rowToPred[validRowIdx[i]] = fmt3(pVal)
+                    rowToRes[validRowIdx[i]] = fmt3(ys[i] - pVal)
+                }
+            }
+            if (savePredicted) {
+                val colName = generateUniqueColName(dsWork, "PRE")
+                val newVar = VariableDef(colName, VariableType.NUMERIC, 8, 3, "Predicted value from Curve Estimation (${yDef.name})", measure = MeasurementLevel.SCALE)
+                val newVars = dsWork.variables + newVar
+                val newCases = CompactRowMap.updateColumnAcrossCases(dsWork.cases, newVars.map { it.name }, colName) { rIdx, _ -> rowToPred[rIdx] ?: "" }
+                dsWork = dsWork.copy(variables = newVars, cases = newCases)
+                savedNames.add(colName)
+            }
+            if (saveResiduals) {
+                val colName = generateUniqueColName(dsWork, "RES")
+                val newVar = VariableDef(colName, VariableType.NUMERIC, 8, 3, "Residual from Curve Estimation (${yDef.name})", measure = MeasurementLevel.SCALE)
+                val newVars = dsWork.variables + newVar
+                val newCases = CompactRowMap.updateColumnAcrossCases(dsWork.cases, newVars.map { it.name }, colName) { rIdx, _ -> rowToRes[rIdx] ?: "" }
+                dsWork = dsWork.copy(variables = newVars, cases = newCases)
+                savedNames.add(colName)
+            }
+            updatedDs = dsWork
+        }
+
         val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Curve Estimation"))
         if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
         nodes.add(
             OutputNode.PivotTableNode(
                 label = "Model Summary and Parameter Estimates",
                 title = "Model Summary and Parameter Estimates",
-                subtitle = "Dependent Variable: ${yDef.name}; Independent: ${xDef?.name ?: "Case Sequence"} (N = ${xs.size})",
+                subtitle = "Dependent Variable: ${yDef.name}; Independent: ${xDef?.name ?: "Case Sequence"} (N = ${xs.size})${if (!includeConstant) "; Regression through the Origin" else ""}",
                 allDimensions = listOf("Equation"),
                 rowDimensions = listOf("Equation"),
                 colDimensions = emptyList(),
@@ -412,6 +527,28 @@ object ExtendedProceduresEngine {
                 tableLookStyle = look
             )
         )
+        if (displayAnovaTable && anovaRecords.isNotEmpty()) {
+            nodes.add(
+                OutputNode.PivotTableNode(
+                    label = "ANOVA",
+                    title = "ANOVA",
+                    allDimensions = listOf("Equation", "Source"),
+                    rowDimensions = listOf("Equation", "Source"),
+                    colDimensions = emptyList(),
+                    metricColumns = listOf("Sum of Squares", "df", "Mean Square", "F", "Sig."),
+                    records = anovaRecords,
+                    tableLookStyle = look
+                )
+            )
+        }
+        if (savedNames.isNotEmpty()) {
+            nodes.add(
+                OutputNode.TextNode(
+                    title = "Saved Variables",
+                    body = "Saved Curve Estimation variables to active dataset: ${savedNames.joinToString(", ")}"
+                )
+            )
+        }
         if (includePlot && fittedSeries.isNotEmpty()) {
             nodes.add(
                 OutputNode.ChartNode(
@@ -428,7 +565,16 @@ object ExtendedProceduresEngine {
             )
         }
         MemoryResourceGuard.releaseAfterProcedure()
-        return OutputSection(title = "Curve Estimation", nodes = nodes)
+        return ProcedureWithDatasetResult(OutputSection(title = "Curve Estimation", nodes = nodes), updatedDs)
+    }
+
+    private fun generateUniqueColName(dataset: Dataset, prefix: String): String {
+        var idx = 1
+        while (true) {
+            val cand = "${prefix}_$idx"
+            if (dataset.variables.none { it.name.equals(cand, true) }) return cand
+            idx++
+        }
     }
 
     private data class CurveFitResult(
@@ -437,14 +583,22 @@ object ExtendedProceduresEngine {
         val df1: Int,
         val df2: Int,
         val sig: Double,
-        val b0: Double,
+        val ssr: Double,
+        val sse: Double,
+        val sst: Double,
+        val b0: Double?,
         val b1: Double,
         val b2: Double?,
         val b3: Double?,
         val predict: (Double) -> Double
     )
 
-    private fun fitCurveModel(xs: DoubleArray, ys: DoubleArray, model: CurveModelType): CurveFitResult? {
+    private fun fitCurveModel(
+        xs: DoubleArray,
+        ys: DoubleArray,
+        model: CurveModelType,
+        includeConstant: Boolean = true
+    ): CurveFitResult? {
         val tx = PrimitiveDoubleBuffer(xs.size)
         val ty = PrimitiveDoubleBuffer(ys.size)
         for (i in xs.indices) {
@@ -462,41 +616,32 @@ object ExtendedProceduresEngine {
         val n = vx.size
         if (n < 5) return null
 
-        val cols: List<DoubleArray>
-        val targetY: DoubleArray
-        when (model) {
+        val cols = mutableListOf<DoubleArray>()
+        if (includeConstant) cols.add(DoubleArray(n) { 1.0 })
+        val targetY: DoubleArray = when (model) {
             CurveModelType.LINEAR -> {
-                cols = listOf(DoubleArray(n) { 1.0 }, vx)
-                targetY = vy
+                cols.add(vx); vy
             }
             CurveModelType.LOGARITHMIC -> {
-                cols = listOf(DoubleArray(n) { 1.0 }, DoubleArray(n) { ln(vx[it]) })
-                targetY = vy
+                cols.add(DoubleArray(n) { ln(vx[it]) }); vy
             }
             CurveModelType.INVERSE -> {
-                cols = listOf(DoubleArray(n) { 1.0 }, DoubleArray(n) { 1.0 / vx[it] })
-                targetY = vy
+                cols.add(DoubleArray(n) { 1.0 / vx[it] }); vy
             }
             CurveModelType.QUADRATIC -> {
-                cols = listOf(DoubleArray(n) { 1.0 }, vx, DoubleArray(n) { vx[it] * vx[it] })
-                targetY = vy
+                cols.add(vx); cols.add(DoubleArray(n) { vx[it] * vx[it] }); vy
             }
             CurveModelType.CUBIC -> {
-                cols = listOf(
-                    DoubleArray(n) { 1.0 },
-                    vx,
-                    DoubleArray(n) { vx[it] * vx[it] },
-                    DoubleArray(n) { vx[it] * vx[it] * vx[it] }
-                )
-                targetY = vy
+                cols.add(vx)
+                cols.add(DoubleArray(n) { vx[it] * vx[it] })
+                cols.add(DoubleArray(n) { vx[it] * vx[it] * vx[it] })
+                vy
             }
             CurveModelType.POWER -> {
-                cols = listOf(DoubleArray(n) { 1.0 }, DoubleArray(n) { ln(vx[it]) })
-                targetY = DoubleArray(n) { ln(vy[it]) }
+                cols.add(DoubleArray(n) { ln(vx[it]) }); DoubleArray(n) { ln(vy[it]) }
             }
             CurveModelType.EXPONENTIAL -> {
-                cols = listOf(DoubleArray(n) { 1.0 }, vx)
-                targetY = DoubleArray(n) { ln(vy[it]) }
+                cols.add(vx); DoubleArray(n) { ln(vy[it]) }
             }
         }
 
@@ -522,33 +667,46 @@ object ExtendedProceduresEngine {
             for (a in 0 until k) yHat += beta[a] * cols[a][i]
             val err = targetY[i] - yHat
             sse += err * err
-            sst += (targetY[i] - yMean) * (targetY[i] - yMean)
+            sst += if (includeConstant) (targetY[i] - yMean) * (targetY[i] - yMean) else targetY[i] * targetY[i]
         }
+        val ssr = (sst - sse).coerceAtLeast(0.0)
         val r2 = if (sst > 1e-12) (1.0 - sse / sst).coerceIn(0.0, 1.0) else 0.0
-        val df1 = k - 1
+        val df1 = if (includeConstant) k - 1 else k
         val df2 = (n - k).coerceAtLeast(1)
-        val msr = ((sst - sse).coerceAtLeast(0.0)) / df1
+        val msr = ssr / df1.coerceAtLeast(1)
         val mse = (sse / df2).coerceAtLeast(1e-12)
         val fStat = msr / mse
         val sig = ProbabilityDistributions.pValueF(fStat, df1.toDouble(), df2.toDouble())
 
-        val b0 = if (model == CurveModelType.POWER || model == CurveModelType.EXPONENTIAL) exp(beta[0]) else beta[0]
-        val b1 = beta[1]
-        val b2 = beta.getOrNull(2)
-        val b3 = beta.getOrNull(3)
+        val b0: Double?
+        val b1: Double
+        val b2: Double?
+        val b3: Double?
+        if (includeConstant) {
+            b0 = if (model == CurveModelType.POWER || model == CurveModelType.EXPONENTIAL) exp(beta[0]) else beta[0]
+            b1 = beta[1]
+            b2 = beta.getOrNull(2)
+            b3 = beta.getOrNull(3)
+        } else {
+            b0 = if (model == CurveModelType.POWER || model == CurveModelType.EXPONENTIAL) 1.0 else null
+            b1 = beta[0]
+            b2 = beta.getOrNull(1)
+            b3 = beta.getOrNull(2)
+        }
+        val b0Val = b0 ?: 0.0
 
         val pred: (Double) -> Double = { x ->
             when (model) {
-                CurveModelType.LINEAR -> b0 + b1 * x
-                CurveModelType.LOGARITHMIC -> if (x > 0.0) b0 + b1 * ln(x) else Double.NaN
-                CurveModelType.INVERSE -> if (abs(x) > 1e-9) b0 + b1 / x else Double.NaN
-                CurveModelType.QUADRATIC -> b0 + b1 * x + (b2 ?: 0.0) * x * x
-                CurveModelType.CUBIC -> b0 + b1 * x + (b2 ?: 0.0) * x * x + (b3 ?: 0.0) * x * x * x
-                CurveModelType.POWER -> if (x > 0.0) b0 * x.pow(b1) else Double.NaN
-                CurveModelType.EXPONENTIAL -> b0 * exp(b1 * x)
+                CurveModelType.LINEAR -> b0Val + b1 * x
+                CurveModelType.LOGARITHMIC -> if (x > 0.0) b0Val + b1 * ln(x) else Double.NaN
+                CurveModelType.INVERSE -> if (abs(x) > 1e-9) b0Val + b1 / x else Double.NaN
+                CurveModelType.QUADRATIC -> b0Val + b1 * x + (b2 ?: 0.0) * x * x
+                CurveModelType.CUBIC -> b0Val + b1 * x + (b2 ?: 0.0) * x * x + (b3 ?: 0.0) * x * x * x
+                CurveModelType.POWER -> if (x > 0.0) (b0 ?: 1.0) * x.pow(b1) else Double.NaN
+                CurveModelType.EXPONENTIAL -> (b0 ?: 1.0) * exp(b1 * x)
             }
         }
-        return CurveFitResult(r2, fStat, df1, df2, sig, b0, b1, b2, b3, pred)
+        return CurveFitResult(r2, fStat, df1, df2, sig, ssr, sse, sst, b0, b1, b2, b3, pred)
     }
 
     /** Analyze > Classify > Hierarchical Cluster... */
@@ -561,13 +719,21 @@ object ExtendedProceduresEngine {
         standardizeZ: Boolean,
         saveClusterMembership: Boolean,
         options: AppOptions,
-        syntaxUsed: String
+        syntaxUsed: String,
+        clusterVariables: Boolean = false,
+        labelCasesVar: String? = null,
+        transformMode: HierarchicalTransform = HierarchicalTransform.NONE,
+        maxClustersRange: Int? = null,
+        includeDendrogram: Boolean = true,
+        includeIcicle: Boolean = true
     ): ProcedureWithDatasetResult {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val vars = varNames.mapNotNull { dataset.getVariable(it) }
         val activeIdx = dataset.getActiveIndices()
         val p = vars.size
-        require(p >= 1) { "Select at least one numeric variable for Hierarchical Cluster." }
+        require(if (clusterVariables) p >= 3 else p >= 1) {
+            if (clusterVariables) "Select at least 3 variables when clustering variables." else "Select at least one numeric variable for Hierarchical Cluster."
+        }
 
         val cols = Array(p) { j -> dataset.getNumericColumn(vars[j].name) }
         val validBuf = PrimitiveIntBuffer(activeIdx.size.coerceAtLeast(16))
@@ -579,38 +745,71 @@ object ExtendedProceduresEngine {
             if (ok) validBuf.add(rIdx)
         }
         val validAll = validBuf.toIntArray()
-        require(validAll.size >= 3) { "Need at least 3 complete cases for Hierarchical Cluster." }
+        require(if (clusterVariables) validAll.size >= 2 else validAll.size >= 3) {
+            "Insufficient complete cases for Hierarchical Cluster."
+        }
 
-        // Memory-safe cap at 300 cases for O(N^2) agglomeration matrix
-        val maxN = 300
-        val n = min(validAll.size, maxN)
-        val capped = validAll.size > maxN
-        val validRows = if (capped) validAll.copyOf(maxN) else validAll
+        val effTransform = when {
+            transformMode != HierarchicalTransform.NONE -> transformMode
+            standardizeZ -> HierarchicalTransform.Z_SCORES
+            else -> HierarchicalTransform.NONE
+        }
 
-        val mat = Array(n) { i -> DoubleArray(p) { j -> cols[j][validRows[i]] } }
-        if (standardizeZ) {
-            for (j in 0 until p) {
-                var sum = 0.0
-                for (i in 0 until n) sum += mat[i][j]
-                val mean = sum / n
-                var ssq = 0.0
-                for (i in 0 until n) ssq += (mat[i][j] - mean) * (mat[i][j] - mean)
-                val sd = sqrt(ssq / (n - 1).coerceAtLeast(1)).coerceAtLeast(1e-12)
-                for (i in 0 until n) mat[i][j] = (mat[i][j] - mean) / sd
+        val maxCases = if (clusterVariables) min(validAll.size, 600) else min(validAll.size, 300)
+        val capped = !clusterVariables && validAll.size > 300
+        val caseCount = maxCases
+        val validRows = if (caseCount < validAll.size) validAll.copyOf(caseCount) else validAll
+
+        // Build raw caseCount x p matrix
+        val rawMat = Array(caseCount) { i -> DoubleArray(p) { j -> cols[j][validRows[i]] } }
+        if (effTransform != HierarchicalTransform.NONE && caseCount > 1) {
+            val featLoop = if (clusterVariables) caseCount else p
+            if (!clusterVariables) {
+                for (j in 0 until featLoop) {
+                    applyTransformColumn(rawMat, caseCount, j, effTransform)
+                }
+            }
+        }
+
+        // Items to cluster (either cases or transposed variables)
+        val n: Int
+        val featDim: Int
+        val mat: Array<DoubleArray>
+        val itemLabels: List<String>
+        if (clusterVariables) {
+            n = p
+            featDim = caseCount
+            mat = Array(n) { vIdx -> DoubleArray(featDim) { rIdx -> rawMat[rIdx][vIdx] } }
+            if (effTransform != HierarchicalTransform.NONE && n > 1) {
+                for (f in 0 until featDim) applyTransformColumn(mat, n, f, effTransform)
+            }
+            itemLabels = vars.map { it.name }
+        } else {
+            n = caseCount
+            featDim = p
+            mat = rawMat
+            itemLabels = (0 until n).map { i ->
+                labelCasesVar?.let { lv ->
+                    dataset.cases[validRows[i]][lv]?.takeIf { it.isNotBlank() }
+                } ?: "Case ${validRows[i] + 1}"
             }
         }
 
         // Upper triangular flat distance matrix stored in n*n primitive DoubleArray
+        val useSqMetric = distance == HierarchicalDistance.SQUARED_EUCLIDEAN ||
+            linkage == HierarchicalLinkage.WARD ||
+            linkage == HierarchicalLinkage.CENTROID ||
+            linkage == HierarchicalLinkage.MEDIAN
         val distMat = DoubleArray(n * n)
         for (i in 0 until n) {
             EngineCancellation.checkInterrupt(i)
             for (j in i + 1 until n) {
                 var sq = 0.0
-                for (f in 0 until p) {
+                for (f in 0 until featDim) {
                     val d = mat[i][f] - mat[j][f]
                     sq += d * d
                 }
-                val valDist = if (distance == HierarchicalDistance.EUCLIDEAN && linkage != HierarchicalLinkage.WARD) sqrt(sq) else sq
+                val valDist = if (useSqMetric) sq else sqrt(sq)
                 distMat[i * n + j] = valDist
                 distMat[j * n + i] = valDist
             }
@@ -618,26 +817,35 @@ object ExtendedProceduresEngine {
 
         val active = BooleanArray(n) { true }
         val sizes = IntArray(n) { 1 }
-        val repId = IntArray(n) { it + 1 } // SPSS cluster ID = smallest 1-based member index
-        val scheduleRows = mutableListOf<PivotRecord>()
-        val targetK = numClusters.coerceIn(2, n - 1)
-        val membershipSnapshot = IntArray(n) { it } // cluster representative index at targetK
+        val repId = IntArray(n) { it + 1 }
+        val treeNodeId = IntArray(n) { it } // dendrogram tree node id (0..n-1 leaves, n..2n-2 merges)
+        val withinSum = DoubleArray(n) { 0.0 }
+        val rawTreeMerges = ArrayList<Triple<Int, Int, Double>>(n - 1) // (leftTreeNode, rightTreeNode, dist)
+        val icicleHistory = ArrayList<IntArray>()
 
-        // Track member -> cluster index efficiently
+        val scheduleRows = mutableListOf<PivotRecord>()
+        val minK = numClusters.coerceIn(2, n - 1)
+        val maxK = (maxClustersRange ?: minK).coerceIn(minK, min(n - 1, minK + 7))
+        val clusterSnapshots = LinkedHashMap<Int, IntArray>()
         val memberCluster = IntArray(n) { it }
 
         for (stage in 1 until n) {
             EngineCancellation.checkInterrupt(stage)
             var bestI = -1
             var bestJ = -1
-            var bestD = Double.POSITIVE_INFINITY
+            var bestScore = Double.POSITIVE_INFINITY
             for (i in 0 until n) {
                 if (!active[i]) continue
                 for (j in i + 1 until n) {
                     if (!active[j]) continue
                     val d = distMat[i * n + j]
-                    if (d < bestD) {
-                        bestD = d
+                    val score = if (linkage == HierarchicalLinkage.WITHIN_GROUP) {
+                        val ni = sizes[i]; val nj = sizes[j]
+                        val totPairs = ((ni + nj) * (ni + nj - 1) / 2.0).coerceAtLeast(1.0)
+                        (withinSum[i] + withinSum[j] + ni.toDouble() * nj.toDouble() * d) / totPairs
+                    } else d
+                    if (score < bestScore) {
+                        bestScore = score
                         bestI = i
                         bestJ = j
                     }
@@ -645,6 +853,7 @@ object ExtendedProceduresEngine {
             }
             if (bestI < 0 || bestJ < 0) break
 
+            val mergeCoeff = if (linkage == HierarchicalLinkage.WITHIN_GROUP) bestScore else distMat[bestI * n + bestJ]
             val c1 = min(repId[bestI], repId[bestJ])
             val c2 = max(repId[bestI], repId[bestJ])
             if (stage <= 60 || stage >= n - 10) {
@@ -654,15 +863,21 @@ object ExtendedProceduresEngine {
                         metrics = mapOf(
                             "Cluster 1" to c1.toString(),
                             "Cluster 2" to c2.toString(),
-                            "Coefficients" to fmt3(bestD)
+                            "Coefficients" to fmt3(mergeCoeff)
                         )
                     )
                 )
             }
 
-            // Merge bestJ into bestI using Lance-Williams update
+            rawTreeMerges.add(Triple(treeNodeId[bestI], treeNodeId[bestJ], mergeCoeff.coerceAtLeast(0.0)))
+            treeNodeId[bestI] = n + stage - 1
+
             val ni = sizes[bestI].toDouble()
             val nj = sizes[bestJ].toDouble()
+            val dIJ = distMat[bestI * n + bestJ]
+            if (linkage == HierarchicalLinkage.WITHIN_GROUP) {
+                withinSum[bestI] = withinSum[bestI] + withinSum[bestJ] + ni * nj * dIJ
+            }
             for (k in 0 until n) {
                 if (!active[k] || k == bestI || k == bestJ) continue
                 val dik = distMat[bestI * n + k]
@@ -671,10 +886,15 @@ object ExtendedProceduresEngine {
                 val newD = when (linkage) {
                     HierarchicalLinkage.NEAREST_NEIGHBOR -> min(dik, djk)
                     HierarchicalLinkage.FURTHEST_NEIGHBOR -> max(dik, djk)
-                    HierarchicalLinkage.BETWEEN_GROUPS -> (ni * dik + nj * djk) / (ni + nj)
+                    HierarchicalLinkage.BETWEEN_GROUPS,
+                    HierarchicalLinkage.WITHIN_GROUP -> (ni * dik + nj * djk) / (ni + nj)
+                    HierarchicalLinkage.CENTROID -> {
+                        ((ni * dik + nj * djk) / (ni + nj)) - ((ni * nj * dIJ) / ((ni + nj) * (ni + nj)))
+                    }
+                    HierarchicalLinkage.MEDIAN -> 0.5 * dik + 0.5 * djk - 0.25 * dIJ
                     HierarchicalLinkage.WARD -> {
                         val tot = ni + nj + nk
-                        ((ni + nk) * dik + (nj + nk) * djk - nk * bestD) / tot
+                        ((ni + nk) * dik + (nj + nk) * djk - nk * dIJ) / tot
                     }
                 }
                 distMat[bestI * n + k] = newD
@@ -689,15 +909,19 @@ object ExtendedProceduresEngine {
             }
 
             val remainingClusters = n - stage
-            if (remainingClusters == targetK) {
-                System.arraycopy(memberCluster, 0, membershipSnapshot, 0, n)
+            if (remainingClusters in minK..maxK) {
+                clusterSnapshots[remainingClusters] = memberCluster.copyOf()
+            }
+            if (includeIcicle && remainingClusters <= 15) {
+                icicleHistory.add(memberCluster.copyOf())
             }
         }
 
-        // Normalize cluster labels 1..targetK
+        // Normalize primary minK cluster labels
+        val primarySnapshot = clusterSnapshots[minK] ?: memberCluster.copyOf()
         val clusterRemap = LinkedHashMap<Int, Int>()
         val finalLabels = IntArray(n) { idx ->
-            clusterRemap.getOrPut(membershipSnapshot[idx]) { clusterRemap.size + 1 }
+            clusterRemap.getOrPut(primarySnapshot[idx]) { clusterRemap.size + 1 }
         }
         val clusterCounts = IntArray(clusterRemap.size + 1)
         for (lbl in finalLabels) clusterCounts[lbl]++
@@ -706,31 +930,74 @@ object ExtendedProceduresEngine {
             PivotRecord(
                 dimensions = mapOf("Cluster" to "Cluster $c"),
                 metrics = mapOf(
-                    "Cases (N)" to clusterCounts[c].toString(),
+                    "Items (N)" to clusterCounts[c].toString(),
                     "Percent" to String.format(Locale.US, "%.1f%%", clusterCounts[c] * 100.0 / n)
                 )
             )
         }
 
-        val updatedDs = if (saveClusterMembership) {
-            val colName = "HCL_${targetK}"
-            val cleanCol = if (dataset.variables.none { it.name.equals(colName, true) }) colName else "${colName}_1"
-            val newVar = VariableDef(cleanCol, VariableType.NUMERIC, 4, 0, "Hierarchical Cluster Membership ($targetK)", measure = MeasurementLevel.NOMINAL)
-            val newVars = dataset.variables + newVar
-            val rowToCluster = HashMap<Int, String>(n * 2)
-            for (i in 0 until n) rowToCluster[validRows[i]] = finalLabels[i].toString()
-            val newCases = CompactRowMap.updateColumnAcrossCases(
-                cases = dataset.cases,
-                variableNames = newVars.map { it.name },
-                targetCol = cleanCol
-            ) { rIdx, _ -> rowToCluster[rIdx] ?: "" }
-            dataset.copy(variables = newVars, cases = newCases)
-        } else null
-
-        val note = if (capped) {
-            "First $maxN of ${validAll.size} complete cases analyzed under memory-safe matrix cap."
+        // Order leaves via tree DFS so dendrogram branches never cross
+        val leftChild = HashMap<Int, Int>(rawTreeMerges.size)
+        val rightChild = HashMap<Int, Int>(rawTreeMerges.size)
+        rawTreeMerges.forEachIndexed { idx, (l, r, _) ->
+            val parent = n + idx
+            leftChild[parent] = l
+            rightChild[parent] = r
+        }
+        val leafOrder = ArrayList<Int>(n)
+        fun dfsLeaves(node: Int) {
+            if (node < n) {
+                leafOrder.add(node)
+            } else {
+                leftChild[node]?.let { dfsLeaves(it) }
+                rightChild[node]?.let { dfsLeaves(it) }
+            }
+        }
+        if (rawTreeMerges.isNotEmpty()) {
+            dfsLeaves(n + rawTreeMerges.lastIndex)
         } else {
-            "Complete cases N = $n (${linkage.label}, ${distance.label})"
+            for (i in 0 until n) leafOrder.add(i)
+        }
+        val origToOrderedPos = IntArray(n)
+        leafOrder.forEachIndexed { pos, origIdx -> origToOrderedPos[origIdx] = pos }
+        val remappedMerges = rawTreeMerges.mapIndexed { idx, (l, r, d) ->
+            DendrogramMerge(
+                leftIndex = if (l < n) origToOrderedPos[l] else l,
+                rightIndex = if (r < n) origToOrderedPos[r] else r,
+                mergedIndex = n + idx,
+                distance = d
+            )
+        }
+
+        var updatedDs: Dataset? = null
+        val savedCols = mutableListOf<String>()
+        if (saveClusterMembership && !clusterVariables) {
+            var dsWork = dataset
+            for (kTarget in minK..maxK) {
+                val snap = clusterSnapshots[kTarget] ?: continue
+                val remap = LinkedHashMap<Int, Int>()
+                val colLabels = IntArray(n) { idx -> remap.getOrPut(snap[idx]) { remap.size + 1 } }
+                val baseName = "HCL_$kTarget"
+                val cleanCol = if (dsWork.variables.none { it.name.equals(baseName, true) }) baseName else generateUniqueColName(dsWork, baseName)
+                val newVar = VariableDef(cleanCol, VariableType.NUMERIC, 4, 0, "Hierarchical Cluster Membership ($kTarget clusters)", measure = MeasurementLevel.NOMINAL)
+                val newVars = dsWork.variables + newVar
+                val rowToCluster = HashMap<Int, String>(n * 2)
+                for (i in 0 until n) rowToCluster[validRows[i]] = colLabels[i].toString()
+                val newCases = CompactRowMap.updateColumnAcrossCases(
+                    cases = dsWork.cases,
+                    variableNames = newVars.map { it.name },
+                    targetCol = cleanCol
+                ) { rIdx, _ -> rowToCluster[rIdx] ?: "" }
+                dsWork = dsWork.copy(variables = newVars, cases = newCases)
+                savedCols.add(cleanCol)
+            }
+            updatedDs = dsWork
+        }
+
+        val note = buildString {
+            append(if (clusterVariables) "Variables clustered ($n variables, $caseCount complete cases)" else if (capped) "First $maxCases of ${validAll.size} complete cases analyzed under memory-safe matrix cap." else "Complete cases N = $n")
+            append(" | ${linkage.label}, ${distance.label}")
+            if (effTransform != HierarchicalTransform.NONE) append(", Transform: ${effTransform.label}")
         }
 
         val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Hierarchical Cluster Analysis"))
@@ -750,18 +1017,109 @@ object ExtendedProceduresEngine {
         )
         nodes.add(
             OutputNode.PivotTableNode(
-                label = "Cluster Membership ($targetK Clusters)",
-                title = "Cluster Membership Summary ($targetK Clusters)",
+                label = "Cluster Membership ($minK Clusters)",
+                title = "Cluster Membership Summary ($minK Clusters)",
                 allDimensions = listOf("Cluster"),
                 rowDimensions = listOf("Cluster"),
                 colDimensions = emptyList(),
-                metricColumns = listOf("Cases (N)", "Percent"),
+                metricColumns = listOf("Items (N)", "Percent"),
                 records = membershipSummary,
                 tableLookStyle = look
             )
         )
+
+        if (includeIcicle && icicleHistory.isNotEmpty() && leafOrder.size <= 35) {
+            val orderedLabels = leafOrder.map { itemLabels[it].take(10) }
+            val icicleRows = icicleHistory.reversed().map { snap ->
+                val kCount = snap.toSet().size
+                val metrics = LinkedHashMap<String, String>(orderedLabels.size)
+                for (pos in orderedLabels.indices) {
+                    val leftItem = leafOrder[pos]
+                    val rightJoin = if (pos + 1 < leafOrder.size && snap[leftItem] == snap[leafOrder[pos + 1]]) "X" else "|"
+                    metrics[orderedLabels[pos]] = "X$rightJoin"
+                }
+                PivotRecord(dimensions = mapOf("Clusters" to "$kCount"), metrics = metrics)
+            }
+            nodes.add(
+                OutputNode.PivotTableNode(
+                    label = "Vertical Icicle Plot",
+                    title = "Vertical Icicle Plot",
+                    subtitle = "X| denotes cluster boundary between adjacent ordered items; XX denotes same cluster",
+                    allDimensions = listOf("Clusters"),
+                    rowDimensions = listOf("Clusters"),
+                    colDimensions = emptyList(),
+                    metricColumns = orderedLabels,
+                    records = icicleRows,
+                    tableLookStyle = look
+                )
+            )
+        }
+
+        if (includeDendrogram && leafOrder.size <= 45 && remappedMerges.isNotEmpty()) {
+            nodes.add(
+                OutputNode.ChartNode(
+                    label = "Dendrogram",
+                    chartSpec = ChartSpec(
+                        chartType = ChartType.DENDROGRAM,
+                        title = "Dendrogram (${linkage.label})",
+                        subtitle = "Rescaled Distance Cluster Combine (0 - 25)",
+                        categories = leafOrder.map { itemLabels[it] },
+                        dendrogramMerges = remappedMerges
+                    )
+                )
+            )
+        } else if (includeDendrogram && leafOrder.size > 45) {
+            nodes.add(
+                OutputNode.TextNode(
+                    title = "Dendrogram Note",
+                    body = "Dendrogram visualization is automatically omitted for N > 45 items to preserve readability; see Agglomeration Schedule."
+                )
+            )
+        }
+
+        if (savedCols.isNotEmpty()) {
+            nodes.add(
+                OutputNode.TextNode(
+                    title = "Saved Variables",
+                    body = "Saved cluster membership variable(s): ${savedCols.joinToString(", ")}"
+                )
+            )
+        }
         MemoryResourceGuard.releaseAfterProcedure()
         return ProcedureWithDatasetResult(OutputSection(title = "Hierarchical Cluster", nodes = nodes), updatedDs)
+    }
+
+    private fun applyTransformColumn(mat: Array<DoubleArray>, nRows: Int, colIdx: Int, mode: HierarchicalTransform) {
+        when (mode) {
+            HierarchicalTransform.NONE -> return
+            HierarchicalTransform.Z_SCORES -> {
+                var sum = 0.0
+                for (i in 0 until nRows) sum += mat[i][colIdx]
+                val mean = sum / nRows
+                var ssq = 0.0
+                for (i in 0 until nRows) ssq += (mat[i][colIdx] - mean) * (mat[i][colIdx] - mean)
+                val sd = sqrt(ssq / (nRows - 1).coerceAtLeast(1)).coerceAtLeast(1e-12)
+                for (i in 0 until nRows) mat[i][colIdx] = (mat[i][colIdx] - mean) / sd
+            }
+            HierarchicalTransform.RANGE_0_1 -> {
+                var minV = mat[0][colIdx]; var maxV = mat[0][colIdx]
+                for (i in 1 until nRows) {
+                    if (mat[i][colIdx] < minV) minV = mat[i][colIdx]
+                    if (mat[i][colIdx] > maxV) maxV = mat[i][colIdx]
+                }
+                val span = (maxV - minV).coerceAtLeast(1e-12)
+                for (i in 0 until nRows) mat[i][colIdx] = (mat[i][colIdx] - minV) / span
+            }
+            HierarchicalTransform.RANGE_MINUS1_TO_1 -> {
+                var minV = mat[0][colIdx]; var maxV = mat[0][colIdx]
+                for (i in 1 until nRows) {
+                    if (mat[i][colIdx] < minV) minV = mat[i][colIdx]
+                    if (mat[i][colIdx] > maxV) maxV = mat[i][colIdx]
+                }
+                val span = (maxV - minV).coerceAtLeast(1e-12)
+                for (i in 0 until nRows) mat[i][colIdx] = 2.0 * (mat[i][colIdx] - minV) / span - 1.0
+            }
+        }
     }
 
     /** Analyze > Survival > Life Tables... */

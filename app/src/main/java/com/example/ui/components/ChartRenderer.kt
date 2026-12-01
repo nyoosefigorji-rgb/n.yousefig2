@@ -280,6 +280,142 @@ fun ChartRenderer(
                     return@Canvas
                 }
 
+                if (spec.chartType == ChartType.DENDROGRAM) {
+                    val leaves = spec.categories
+                    val merges = spec.dendrogramMerges
+                    if (leaves.isEmpty()) return@Canvas
+                    val dendLeftPad = 92f
+                    val dendW = (size.width - dendLeftPad - rightPad).coerceAtLeast(60f)
+                    val dendTop = 28f
+                    val dendBottom = size.height - 26f
+                    val dendH = (dendBottom - dendTop).coerceAtLeast(60f)
+                    val maxDist = merges.maxOfOrNull { it.distance }?.coerceAtLeast(1e-9) ?: 1.0
+
+                    // Top rescaled distance axis 0 .. 25 (SPSS style)
+                    drawLine(color = borderCol, start = Offset(dendLeftPad, dendTop), end = Offset(dendLeftPad + dendW, dendTop), strokeWidth = 1.8f)
+                    for (tickVal in listOf(0, 5, 10, 15, 20, 25)) {
+                        val tx = dendLeftPad + (tickVal / 25f) * dendW
+                        drawLine(color = borderCol.copy(alpha = 0.35f), start = Offset(tx, dendTop), end = Offset(tx, dendBottom), strokeWidth = 1f)
+                        val lbl = textMeasurer.measure(tickVal.toString(), TextStyle(fontSize = 9.sp, color = labelColor))
+                        drawText(lbl, topLeft = Offset(tx - lbl.size.width / 2f, dendTop - lbl.size.height - 3f))
+                    }
+
+                    val stepY = dendH / leaves.size.coerceAtLeast(1)
+                    val nodeX = HashMap<Int, Float>()
+                    val nodeY = HashMap<Int, Float>()
+                    leaves.forEachIndexed { idx, leafName ->
+                        val ly = dendTop + (idx + 0.5f) * stepY
+                        nodeX[idx] = dendLeftPad
+                        nodeY[idx] = ly
+                        val lblText = leafName.take(12)
+                        val lbl = textMeasurer.measure(
+                            lblText,
+                            TextStyle(
+                                fontSize = 9.sp,
+                                color = labelColor,
+                                fontFamily = if (containsPersianOrArabic(lblText)) VazirmatnFamily else null
+                            )
+                        )
+                        drawText(lbl, topLeft = Offset((dendLeftPad - lbl.size.width - 6f).coerceAtLeast(2f), ly - lbl.size.height / 2f))
+                    }
+
+                    val branchColor = ChartPalette[0]
+                    merges.forEach { m ->
+                        val lx = nodeX[m.leftIndex] ?: dendLeftPad
+                        val ly = nodeY[m.leftIndex] ?: dendTop
+                        val rx = nodeX[m.rightIndex] ?: dendLeftPad
+                        val ry = nodeY[m.rightIndex] ?: dendTop
+                        val mx = dendLeftPad + ((m.distance / maxDist).toFloat().coerceIn(0f, 1f)) * dendW
+                        drawLine(color = branchColor, start = Offset(lx, ly), end = Offset(mx, ly), strokeWidth = 2.2f)
+                        drawLine(color = branchColor, start = Offset(rx, ry), end = Offset(mx, ry), strokeWidth = 2.2f)
+                        drawLine(color = branchColor, start = Offset(mx, ly), end = Offset(mx, ry), strokeWidth = 2.2f)
+                        nodeX[m.mergedIndex] = mx
+                        nodeY[m.mergedIndex] = (ly + ry) / 2f
+                    }
+                    return@Canvas
+                }
+
+                if (spec.chartType == ChartType.ERROR_BAR) {
+                    if (spec.categories.isEmpty() || spec.series.isEmpty()) return@Canvas
+                    val allLow = spec.series.flatMap { ser ->
+                        ser.values.mapIndexed { idx, v -> v - ser.errorValues.getOrElse(idx) { 0.0 } }
+                    }
+                    val allHigh = spec.series.flatMap { ser ->
+                        ser.values.mapIndexed { idx, v -> v + ser.errorValues.getOrElse(idx) { 0.0 } }
+                    }
+                    val rawMin = allLow.minOrNull() ?: 0.0
+                    val rawMax = allHigh.maxOrNull() ?: 1.0
+                    val span = (rawMax - rawMin).let { if (it <= 1e-9) 1.0 else it }
+                    val minY = rawMin - span * 0.08
+                    val maxY = rawMax + span * 0.08
+                    val yRange = (maxY - minY).coerceAtLeast(1e-9)
+
+                    for (tick in 0..4) {
+                        val frac = tick / 4f
+                        val yVal = minY + yRange * frac
+                        val py = plotBottom - frac * plotH
+                        drawLine(color = borderCol.copy(alpha = 0.45f), start = Offset(plotLeft, py), end = Offset(plotRight, py), strokeWidth = 1f)
+                        val lbl = textMeasurer.measure(formatAxisNum(yVal), TextStyle(fontSize = 9.sp, color = labelColor))
+                        drawText(lbl, topLeft = Offset(plotLeft - lbl.size.width - 6f, py - lbl.size.height / 2f))
+                    }
+
+                    val catCount = spec.categories.size
+                    val groupW = plotW / catCount
+                    val sCount = spec.series.size
+                    val innerW = groupW * 0.72f
+                    val slotW = innerW / sCount.coerceAtLeast(1)
+
+                    spec.categories.indices.forEach { cIdx ->
+                        val gx = plotLeft + cIdx * groupW + groupW * 0.14f
+                        spec.series.forEachIndexed { sIdx, ser ->
+                            val v = ser.values.getOrElse(cIdx) { 0.0 }
+                            val err = ser.errorValues.getOrElse(cIdx) { 0.0 }
+                            val cx = gx + sIdx * slotW + slotW / 2f
+                            val yMid = plotBottom - ((v - minY) / yRange).toFloat() * plotH
+                            val yTop = (plotBottom - ((v + err - minY) / yRange).toFloat() * plotH).coerceIn(plotTop, plotBottom)
+                            val yBot = (plotBottom - ((v - err - minY) / yRange).toFloat() * plotH).coerceIn(plotTop, plotBottom)
+                            val col = ChartPalette[sIdx % ChartPalette.size]
+                            val capW = min(10f, slotW * 0.32f).coerceAtLeast(4f)
+                            drawLine(color = col, start = Offset(cx, yTop), end = Offset(cx, yBot), strokeWidth = 2.6f)
+                            drawLine(color = col, start = Offset(cx - capW, yTop), end = Offset(cx + capW, yTop), strokeWidth = 2.6f)
+                            drawLine(color = col, start = Offset(cx - capW, yBot), end = Offset(cx + capW, yBot), strokeWidth = 2.6f)
+                            drawCircle(color = col, radius = 6f, center = Offset(cx, yMid))
+                            drawCircle(color = Color.White, radius = 2.5f, center = Offset(cx, yMid))
+                        }
+                    }
+
+                    val stepEvery = max(1, catCount / 6)
+                    spec.categories.forEachIndexed { cIdx, cat ->
+                        if (cIdx % stepEvery == 0) {
+                            val cx = plotLeft + cIdx * groupW + groupW / 2f
+                            val catTxt = cat.take(10)
+                            val lbl = textMeasurer.measure(
+                                catTxt,
+                                TextStyle(
+                                    fontSize = 9.sp,
+                                    color = labelColor,
+                                    fontFamily = if (containsPersianOrArabic(catTxt)) VazirmatnFamily else null
+                                )
+                            )
+                            drawText(lbl, topLeft = Offset((cx - lbl.size.width / 2f).coerceIn(plotLeft, plotRight - lbl.size.width), plotBottom + 6f))
+                        }
+                    }
+                    if (spec.xAxisLabel.isNotBlank()) {
+                        val xTxt = spec.xAxisLabel.take(40)
+                        val xTitle = textMeasurer.measure(
+                            xTxt,
+                            TextStyle(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = titleColor,
+                                fontFamily = if (containsPersianOrArabic(xTxt)) VazirmatnFamily else null
+                            )
+                        )
+                        drawText(xTitle, topLeft = Offset(plotLeft + plotW / 2f - xTitle.size.width / 2f, size.height - xTitle.size.height - 2f))
+                    }
+                    return@Canvas
+                }
+
                 // Bar / Stacked / Line / Area / Histogram / Scree Plot / Kaplan-Meier
                 if (spec.categories.isEmpty() || spec.series.isEmpty()) return@Canvas
                 val maxY = when {

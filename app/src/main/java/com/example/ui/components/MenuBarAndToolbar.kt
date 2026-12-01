@@ -135,11 +135,13 @@ private enum class FileSubmenu {
 }
 
 private enum class AnalyzeSubmenu {
+    REPORTS,
     DESCRIPTIVE,
     COMPARE_MEANS,
     GLM,
     CORRELATE,
     REGRESSION,
+    LOGLINEAR,
     CLASSIFY,
     DIMENSION,
     SCALE,
@@ -499,6 +501,14 @@ fun SpssMenuAndToolbar(
                                     onOpenDialog(dlg)
                                 }
 
+                                // 0. Reports >
+                                CascadingSubmenuParent(s.analyzeSubReports, Icons.Default.Description, expandedAnalyzeSubmenu == AnalyzeSubmenu.REPORTS, "analyze_sub_reports") { toggleSub(AnalyzeSubmenu.REPORTS) }
+                                AnimatedVisibility(visible = expandedAnalyzeSubmenu == AnalyzeSubmenu.REPORTS) {
+                                    CascadingSubmenuContainer {
+                                        MenuEntry(s.analyzeCaseSummaries, Icons.Default.TableChart, tag = "menu_analyze_case_summaries") { launchAnalyze(ActiveDialog.CaseSummaries) }
+                                    }
+                                }
+
                                 // 1. Descriptive Statistics >
                                 CascadingSubmenuParent(s.analyzeSubDescriptive, Icons.Default.TableChart, expandedAnalyzeSubmenu == AnalyzeSubmenu.DESCRIPTIVE, "analyze_sub_desc") { toggleSub(AnalyzeSubmenu.DESCRIPTIVE) }
                                 AnimatedVisibility(visible = expandedAnalyzeSubmenu == AnalyzeSubmenu.DESCRIPTIVE) {
@@ -556,6 +566,16 @@ fun SpssMenuAndToolbar(
                                     }
                                 }
 
+                                // 5b. Loglinear >
+                                CascadingSubmenuParent(s.analyzeSubLoglinear, Icons.Default.GridOn, expandedAnalyzeSubmenu == AnalyzeSubmenu.LOGLINEAR, "analyze_sub_loglinear") { toggleSub(AnalyzeSubmenu.LOGLINEAR) }
+                                AnimatedVisibility(visible = expandedAnalyzeSubmenu == AnalyzeSubmenu.LOGLINEAR) {
+                                    CascadingSubmenuContainer {
+                                        MenuEntry(s.analyzeLoglinearModel, Icons.Default.AutoFixHigh, tag = "menu_analyze_hiloglinear") { launchAnalyze(ActiveDialog.Hiloglinear) }
+                                        MenuEntry(s.analyzeLoglinearGeneral, Icons.Default.TableChart, tag = "menu_analyze_genlog") { launchAnalyze(ActiveDialog.GeneralLoglinear(isLogitMode = false)) }
+                                        MenuEntry(s.analyzeLoglinearLogit, Icons.Default.CallSplit, tag = "menu_analyze_logit") { launchAnalyze(ActiveDialog.GeneralLoglinear(isLogitMode = true)) }
+                                    }
+                                }
+
                                 // 6. Classify >
                                 CascadingSubmenuParent(s.analyzeSubClassify, Icons.Default.GroupWork, expandedAnalyzeSubmenu == AnalyzeSubmenu.CLASSIFY, "analyze_sub_classify") { toggleSub(AnalyzeSubmenu.CLASSIFY) }
                                 AnimatedVisibility(visible = expandedAnalyzeSubmenu == AnalyzeSubmenu.CLASSIFY) {
@@ -580,6 +600,7 @@ fun SpssMenuAndToolbar(
                                 AnimatedVisibility(visible = expandedAnalyzeSubmenu == AnalyzeSubmenu.SCALE) {
                                     CascadingSubmenuContainer {
                                         MenuEntry(s.analyzeReliability, Icons.Default.VerifiedUser) { launchAnalyze(ActiveDialog.ReliabilityAnalysis) }
+                                        MenuEntry(s.analyzeMdsAlscal, Icons.Default.ScatterPlot, tag = "menu_analyze_alscal") { launchAnalyze(ActiveDialog.MdsAlscal) }
                                     }
                                 }
 

@@ -865,6 +865,7 @@ enum class ChartType(val label: String, val category: String) {
     SIMPLE_BAR("Simple Bar", "Bar"),
     CLUSTERED_BAR("Clustered Bar", "Bar"),
     STACKED_BAR("Stacked Bar", "Bar"),
+    ERROR_BAR("Error Bar", "Bar"),
     LINE("Simple Line", "Line"),
     AREA("Simple Area", "Area"),
     PIE("Pie / Polar", "Pie/Polar"),
@@ -875,7 +876,8 @@ enum class ChartType(val label: String, val category: String) {
     QQ_PLOT("Normal Q-Q Plot", "Probability"),
     SCREE_PLOT("Scree Plot", "Dimension Reduction"),
     KAPLAN_MEIER("Kaplan-Meier Survival Curve", "Survival"),
-    PATH_DIAGRAM("Mediation Path Diagram", "Regression")
+    PATH_DIAGRAM("Mediation Path Diagram", "Regression"),
+    DENDROGRAM("Dendrogram", "Cluster")
 }
 
 enum class ChartStatistic(val label: String) {
@@ -930,6 +932,13 @@ data class MediationDiagramData(
     val sobelP: String
 )
 
+data class DendrogramMerge(
+    val leftIndex: Int,
+    val rightIndex: Int,
+    val mergedIndex: Int,
+    val distance: Double
+)
+
 data class ChartSpec(
     val chartType: ChartType,
     val title: String = "",
@@ -948,7 +957,8 @@ data class ChartSpec(
     val sampleCount: Int = 0,
     val errorBarType: ErrorBarType = ErrorBarType.NONE,
     val referenceLine: Boolean = false,
-    val mediationData: MediationDiagramData? = null
+    val mediationData: MediationDiagramData? = null,
+    val dendrogramMerges: List<DendrogramMerge> = emptyList()
 )
 
 sealed class OutputNode {
@@ -1046,6 +1056,7 @@ enum class DialogProcedure(val title: String, val menuPath: String) {
     EXPLORE("Explore", "Analyze > Descriptive Statistics > Explore..."),
     CROSSTABS("Crosstabs", "Analyze > Descriptive Statistics > Crosstabs..."),
     PROBABILITY_PLOTS("P-P / Q-Q Plots", "Analyze > Descriptive Statistics > P-P / Q-Q Plots..."),
+    CASE_SUMMARIES("Summarize Cases", "Analyze > Reports > Case Summaries..."),
     ONE_SAMPLE_T("One-Sample T Test", "Analyze > Compare Means > One-Sample T Test..."),
     INDEPENDENT_T("Independent-Samples T Test", "Analyze > Compare Means > Independent-Samples T Test..."),
     PAIRED_T("Paired-Samples T Test", "Analyze > Compare Means > Paired-Samples T Test..."),
@@ -1060,11 +1071,15 @@ enum class DialogProcedure(val title: String, val menuPath: String) {
     REGRESSION_LOGISTIC("Binary Logistic Regression", "Analyze > Regression > Binary Logistic..."),
     MEDIATION_SOBEL("Mediation & Path Analysis (Sobel)", "Analyze > Regression > Mediation & Path..."),
     REGRESSION_NONLINEAR("Nonlinear Regression", "Analyze > Regression > Nonlinear..."),
+    LOGLINEAR_MODEL("Model Selection (HILOGLINEAR)", "Analyze > Loglinear > Model Selection..."),
+    LOGLINEAR_GENERAL("General Loglinear", "Analyze > Loglinear > General..."),
+    LOGLINEAR_LOGIT("Logit Loglinear", "Analyze > Loglinear > Logit..."),
     CLASSIFY_DISCRIMINANT("Discriminant Analysis", "Analyze > Classify > Discriminant..."),
     CLUSTER_KMEANS("K-Means Cluster Analysis", "Analyze > Classify > K-Means Cluster..."),
     CLUSTER_TWOSTEP("TwoStep Cluster Analysis", "Analyze > Classify > TwoStep Cluster..."),
     FACTOR_ANALYSIS("Factor Analysis", "Analyze > Dimension Reduction > Factor..."),
     RELIABILITY_ANALYSIS("Reliability Analysis", "Analyze > Scale > Reliability Analysis..."),
+    MDS_ALSCAL("Multidimensional Scaling (ALSCAL)", "Analyze > Scale > Multidimensional Scaling (ALSCAL)..."),
     NONPARAM_CHI_SQUARE("Chi-Square Test", "Analyze > Nonparametric Tests > Chi-Square..."),
     NONPARAM_BINOMIAL("Binomial Test", "Analyze > Nonparametric Tests > Binomial..."),
     NONPARAM_RUNS("Runs Test", "Analyze > Nonparametric Tests > Runs..."),

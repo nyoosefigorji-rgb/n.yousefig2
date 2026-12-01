@@ -592,11 +592,13 @@ fun NonparamKsDialog(
         MultiVariableTransferBox(numVars, vars, "Test Variable List:", { vars = vars + it }, { vars = vars - it })
         Spacer(Modifier.height(8.dp))
         Text("Test Distribution:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-        Row(Modifier.fillMaxWidth()) {
-            listOf("Normal", "Uniform", "Exponential").forEach { d ->
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable { dist = d }) {
-                    RadioButton(selected = dist == d, onClick = { dist = d })
-                    Text(d, style = MaterialTheme.typography.bodySmall)
+        listOf(listOf("Normal", "Uniform"), listOf("Exponential", "Poisson")).forEach { pair ->
+            Row(Modifier.fillMaxWidth()) {
+                pair.forEach { d ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable { dist = d }) {
+                        RadioButton(selected = dist == d, onClick = { dist = d })
+                        Text(d, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }

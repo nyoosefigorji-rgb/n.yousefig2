@@ -31,9 +31,10 @@ data class SyntaxRunStepResult(
 object SyntaxEngine {
 
     val knownCommands = setOf(
-        "FREQUENCIES", "DESCRIPTIVES", "CROSSTABS", "EXAMINE", "PPLOT", "RELIABILITY", "RATIO",
+        "FREQUENCIES", "DESCRIPTIVES", "CROSSTABS", "EXAMINE", "PPLOT", "RELIABILITY", "RATIO", "SUMMARIZE",
         "MEANS", "T-TEST", "ONEWAY", "CORRELATIONS", "NONPAR", "PARTIAL", "REGRESSION", "FACTOR", "CURVEFIT",
-        "UNIANOVA", "LOGISTIC", "DISCRIMINANT", "PROXIMITIES", "CLUSTER", "QUICK", "TWOSTEP",
+        "UNIANOVA", "LOGISTIC", "DISCRIMINANT", "PROXIMITIES", "CLUSTER", "QUICK", "TWOSTEP", "ALSCAL",
+        "HILOGLINEAR", "GENLOG", "LOGIT",
         "NPAR", "RMV", "CREATE", "DUMMY", "KM", "SURVIVAL", "COXREG", "GLM", "ACF", "ROC", "MULT", "ANOMALY",
         "SORT", "SPLIT", "SELECT", "FILTER", "USE", "WEIGHT", "RECODE", "AUTORECODE", "COUNT", "RANK",
         "COMPUTE", "IF", "AGGREGATE", "VARSTOCASES", "CASESTOVARS", "VALIDATE", "FLIP", "SET", "EXECUTE",
@@ -96,6 +97,11 @@ object SyntaxEngine {
         "IF" to listOf(" ( ) = "),
         "SET" to listOf("RNG=MT MTINDEX=20250101.", "RNG=RANDOM."),
         "AGGREGATE" to listOf("/OUTFILE=* /BREAK= /mean_x=MEAN(x)"),
+        "SUMMARIZE" to listOf("/TABLES=", " BY ", "/FORMAT=LIST LIMIT(100)", "/CELLS=COUNT MEAN STDDEV MEDIAN MIN MAX"),
+        "ALSCAL" to listOf("/VARIABLES=", "/SHAPE=SYMMETRIC", "/LEVEL=ORDINAL", "/CONDITION=MATRIX", "/CRITERIA=CONVERGE(.001) STRESSMIN(.005) ITER(30) DIM(2,2)"),
+        "HILOGLINEAR" to listOf("/METHOD=BACKWARD", "/CRITERIA MAXSTEPS(20) P(.05) ITERATE(20) DELTA(.5)", "/PRINT=FREQ RESID ESTIM ASSOCIATION", "/DESIGN."),
+        "GENLOG" to listOf(" WITH ", "/MODEL=POISSON", "/MODEL=MULTINOMIAL", "/PRINT=FREQ RESID ESTIM", "/DESIGN."),
+        "LOGIT" to listOf(" BY ", " WITH ", "/MODEL=MULTINOMIAL", "/PRINT=FREQ RESID ESTIM", "/DESIGN."),
         "GRAPH" to listOf("/BAR(SIMPLE)=COUNT BY ", "/BAR(GROUPED)=COUNT BY ", "/HISTOGRAM(NORMAL)=", "/PIE=COUNT BY ", "/BOXPLOT=", "/LINE=", "/AREA=")
     )
 
@@ -1169,7 +1175,10 @@ object SyntaxEngine {
             }
 
             upper.startsWith("CORRELATIONS") || upper.startsWith("NONPAR CORR") -> {
-                val vars = extractVarsAfter(raw, "VARIABLES").mapNotNull { dataset.getVariable(it)?.name }
+                val varBlock = Regex("VARIABLES\\s*=\\s*([^/]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1).orEmpty()
+                val withSplit = varBlock.split(Regex("\\s+WITH\\s+", RegexOption.IGNORE_CASE))
+                val vars = withSplit.getOrNull(0).orEmpty().trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                val withVars = withSplit.getOrNull(1).orEmpty().trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
                 val coefs = buildSet {
                     if (upper.contains("PEARSON") || (!upper.contains("SPEARMAN") && !upper.contains("KENDALL"))) add(CorrCoefficient.PEARSON)
                     if (upper.contains("SPEARMAN")) add(CorrCoefficient.SPEARMAN)
@@ -1177,7 +1186,7 @@ object SyntaxEngine {
                 }
                 val ciLvl = Regex("CILEVEL\\s*\\(([^)]+)\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
                     ?.let { com.example.model.toLocalizedDoubleOrNull(it) }?.let { if (it > 1.0) it / 100.0 else it }
-                if (vars.size >= 2) {
+                if ((withVars.isNotEmpty() && vars.isNotEmpty()) || vars.size >= 2) {
                     SyntaxRunStepResult(
                         dataset,
                         InferentialAndScaleEngine.runBivariateCorrelation(
@@ -1195,7 +1204,8 @@ object SyntaxEngine {
                             ciLevel = ciLvl,
                             pearsonBiasAdjustment = upper.contains("BIAS"),
                             options = options,
-                            syntaxUsed = block.text
+                            syntaxUsed = block.text,
+                            withVarNames = withVars
                         ),
                         "Ran CORRELATIONS"
                     )
@@ -1700,6 +1710,115 @@ object SyntaxEngine {
                     .ifEmpty { dataset.variables.filter { it.type.isNumericLike }.map { it.name } }
                 val res = DataManagementEngine.identifyUnusualCases(dataset, vars, 3, options, block.text)
                 SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, "Ran ANOMALY")
+            }
+
+            upper.startsWith("SUMMARIZE") -> {
+                val tblPart = Regex("TABLES\\s*=\\s*([^/]+)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1).orEmpty()
+                val bySplit = tblPart.split(Regex("\\s+BY\\s+", RegexOption.IGNORE_CASE))
+                val vars = bySplit.getOrNull(0).orEmpty().trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                val grps = bySplit.getOrNull(1).orEmpty().trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                val limitM = Regex("LIMIT\\s*\\(\\s*(\\d+)\\s*\\)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toIntOrNull()
+                if (vars.isNotEmpty()) {
+                    SyntaxRunStepResult(
+                        dataset,
+                        CaseSummaryAndMdsEngine.runCaseSummaries(
+                            dataset = dataset,
+                            varNames = vars,
+                            groupingVarNames = grps,
+                            displayCases = !upper.contains("NOLIST"),
+                            limitCases = limitM != null,
+                            maxCasesLimit = limitM ?: 100,
+                            showOnlyValidCases = upper.contains("VALIDLIST"),
+                            showCaseNumbers = !upper.contains("NOCASENUM"),
+                            options = options,
+                            syntaxUsed = block.text
+                        ),
+                        "Ran SUMMARIZE"
+                    )
+                } else SyntaxRunStepResult(dataset, null, "Invalid SUMMARIZE syntax")
+            }
+
+            upper.startsWith("ALSCAL") -> {
+                val vars = extractVarsAfter(raw, "VARIABLES").mapNotNull { dataset.getVariable(it)?.name }
+                val lvl = when {
+                    upper.contains("INTERVAL") -> MdsLevel.INTERVAL
+                    upper.contains("RATIO") -> MdsLevel.RATIO
+                    else -> MdsLevel.ORDINAL
+                }
+                val shp = if (upper.contains("ASYMMETRIC")) MdsShape.SQUARE_ASYMMETRIC else MdsShape.SQUARE_SYMMETRIC
+                val distMode = if (upper.contains("/MEASURE")) MdsDistanceMode.CREATE_FROM_DATA else MdsDistanceMode.DATA_ARE_DISTANCES
+                if (vars.size >= 2) {
+                    SyntaxRunStepResult(
+                        dataset,
+                        CaseSummaryAndMdsEngine.runMdsAlscal(
+                            dataset = dataset,
+                            varNames = vars,
+                            distanceMode = distMode,
+                            shape = shp,
+                            level = lvl,
+                            options = options,
+                            syntaxUsed = block.text
+                        ),
+                        "Ran ALSCAL"
+                    )
+                } else SyntaxRunStepResult(dataset, null, "Invalid ALSCAL syntax")
+            }
+
+            upper.startsWith("HILOGLINEAR") -> {
+                val headPart = raw.substringAfter("HILOGLINEAR", "").substringBefore("/").trim()
+                val bounds = mutableMapOf<String, Pair<Double?, Double?>>()
+                val factors = Regex("([^\\s(]+)(?:\\s*\\(([^)]+)\\))?").findAll(headPart).mapNotNull { m ->
+                    val vName = m.groupValues[1].trim()
+                    val resolved = dataset.getVariable(vName)?.name ?: return@mapNotNull null
+                    val rangeStr = m.groupValues[2].trim()
+                    if (rangeStr.isNotEmpty()) {
+                        val nums = rangeStr.split(Regex("[\\s,]+")).mapNotNull { com.example.model.toLocalizedDoubleOrNull(it) }
+                        if (nums.size >= 2) bounds[resolved] = nums[0] to nums[1]
+                    }
+                    resolved
+                }.toList()
+                val mb = if (upper.contains("ENTER")) HilogModelBuilding.ENTER else HilogModelBuilding.BACKWARD
+                if (factors.size in 2..5) {
+                    SyntaxRunStepResult(
+                        dataset,
+                        LogLinearEngine.runHiloglinear(
+                            dataset = dataset,
+                            factorVarNames = factors,
+                            factorBounds = bounds,
+                            modelBuilding = mb,
+                            options = options,
+                            syntaxUsed = block.text
+                        ),
+                        "Ran HILOGLINEAR"
+                    )
+                } else SyntaxRunStepResult(dataset, null, "HILOGLINEAR requires 2 to 5 factors")
+            }
+
+            upper.startsWith("GENLOG") || upper.startsWith("LOGIT") -> {
+                val isLogit = upper.startsWith("LOGIT")
+                val headPart = raw.substringAfter(if (isLogit) "LOGIT" else "GENLOG", "").substringBefore("/").trim()
+                val withSplit = headPart.split(Regex("\\s+WITH\\s+", RegexOption.IGNORE_CASE))
+                val covs = withSplit.getOrNull(1).orEmpty().trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                val mainPart = withSplit.getOrNull(0).orEmpty().trim()
+                val bySplit = mainPart.split(Regex("\\s+BY\\s+", RegexOption.IGNORE_CASE))
+                val depVar = if (isLogit && bySplit.size >= 2) dataset.getVariable(bySplit[0].trim())?.name else null
+                val facs = (if (isLogit && bySplit.size >= 2) bySplit[1] else mainPart)
+                    .trim().split(Regex("[\\s,]+")).mapNotNull { dataset.getVariable(it)?.name }
+                val dist = if (upper.contains("MULTINOMIAL")) GenLogDistribution.MULTINOMIAL else GenLogDistribution.POISSON
+                if (facs.isNotEmpty() && (!isLogit || depVar != null)) {
+                    val res = LogLinearEngine.runGeneralOrLogitLoglinear(
+                        dataset = dataset,
+                        isLogitMode = isLogit,
+                        dependentVarName = depVar,
+                        factorVarNames = facs,
+                        covariateVarNames = covs,
+                        distribution = dist,
+                        saveResiduals = upper.contains("/SAVE"),
+                        options = options,
+                        syntaxUsed = block.text
+                    )
+                    SyntaxRunStepResult(res.updatedDataset ?: dataset, res.section, if (isLogit) "Ran LOGIT" else "Ran GENLOG")
+                } else SyntaxRunStepResult(dataset, null, "Invalid ${if (isLogit) "LOGIT" else "GENLOG"} syntax")
             }
 
             else -> {

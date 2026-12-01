@@ -56,7 +56,8 @@ data class BivariateCorrUiConfig(
     val estimateConfidenceIntervals: Boolean = false,
     val ciLevel: Double = 0.95,
     val pearsonBiasAdjustment: Boolean = false,
-    val spearmanCiMethod: SpearmanCiMethod = SpearmanCiMethod.FIELLER
+    val spearmanCiMethod: SpearmanCiMethod = SpearmanCiMethod.FIELLER,
+    val withVars: List<String> = emptyList()
 )
 
 @Composable
@@ -69,6 +70,8 @@ fun BivariateCorrDialog(
 ) {
     val numVars = remember(dataset.variables) { dataset.variables.filter { it.type.isNumericLike } }
     var selectedVars by remember { mutableStateOf(listOf<String>()) }
+    var useWithMode by remember { mutableStateOf(false) }
+    var withVars by remember { mutableStateOf(listOf<String>()) }
     var coefs by remember { mutableStateOf(setOf(CorrCoefficient.PEARSON)) }
     var twoTailed by remember { mutableStateOf(true) }
     var flagSig by remember(options.highlightSigAtAlpha) { mutableStateOf(options.highlightSigAtAlpha) }
@@ -98,27 +101,37 @@ fun BivariateCorrDialog(
         estimateConfidenceIntervals = estCi,
         ciLevel = ciLevel,
         pearsonBiasAdjustment = biasAdj,
-        spearmanCiMethod = spearmanMethod
+        spearmanCiMethod = spearmanMethod,
+        withVars = if (useWithMode) withVars else emptyList()
     )
+
+    val okValid = if (useWithMode) {
+        selectedVars.isNotEmpty() && withVars.isNotEmpty() && coefs.isNotEmpty()
+    } else {
+        selectedVars.size >= 2 && coefs.isNotEmpty()
+    }
 
     SpssDialogShell(
         title = "Bivariate Correlations",
         subtitle = "Analyze > Correlate > Bivariate...",
         onDismiss = onDismiss,
-        okEnabled = selectedVars.size >= 2 && coefs.isNotEmpty(),
+        okEnabled = okValid,
         onOk = { onRun(currentConfig()) },
         onPaste = {
             val statsToks = buildList { if (incDesc) add("DESCRIPTIVES"); if (incCov) add("XPROD") }
             val statsLine = if (statsToks.isNotEmpty()) "\n  /STATISTICS=${statsToks.joinToString(" ")}" else ""
             val ciLine = if (estCi) "\n  /CI CILEVEL(${String.format(Locale.US, "%.1f", ciLevel * 100.0)}) BIAS(${if (biasAdj) "TRUE" else "FALSE"})" else ""
-            val triLine = if (showLowerTriangle) "\n  /FORMAT=LOWER${if (showDiagonal) "" else " NODIAG"}" else ""
+            val triLine = if (showLowerTriangle && !useWithMode) "\n  /FORMAT=LOWER${if (showDiagonal) "" else " NODIAG"}" else ""
             val missLine = if (excludeListwise) "\n  /MISSING=LISTWISE." else "\n  /MISSING=PAIRWISE."
+            val withClause = if (useWithMode && withVars.isNotEmpty()) " WITH ${withVars.joinToString(" ")}" else ""
             onPasteSyntax(
-                "CORRELATIONS\n  /VARIABLES=${selectedVars.joinToString(" ")}\n  /PRINT=${if (twoTailed) "TWOTAIL" else "ONETAIL"} ${if (flagSig) "SIG" else "NOSIG"}$statsLine$ciLine$triLine$missLine"
+                "CORRELATIONS\n  /VARIABLES=${selectedVars.joinToString(" ")}$withClause\n  /PRINT=${if (twoTailed) "TWOTAIL" else "ONETAIL"} ${if (flagSig) "SIG" else "NOSIG"}$statsLine$ciLine$triLine$missLine"
             )
         },
         onReset = {
             selectedVars = emptyList()
+            useWithMode = false
+            withVars = emptyList()
             coefs = setOf(CorrCoefficient.PEARSON)
             twoTailed = true
             flagSig = options.highlightSigAtAlpha
@@ -137,9 +150,22 @@ fun BivariateCorrDialog(
         MultiVariableTransferBox(
             availableVariables = numVars,
             selectedNames = selectedVars,
+            targetTitle = if (useWithMode) "Row Variables:" else "Variables:",
             onAdd = { selectedVars = selectedVars + it },
             onRemove = { selectedVars = selectedVars - it }
         )
+        DialogCheckboxRow("Correlate rectangular matrix (WITH column variables)", useWithMode) {
+            useWithMode = it
+        }
+        if (useWithMode) {
+            MultiVariableTransferBox(
+                availableVariables = numVars,
+                selectedNames = withVars,
+                targetTitle = "WITH Column Variables:",
+                onAdd = { withVars = withVars + it },
+                onRemove = { withVars = withVars - it }
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Text("Correlation Coefficients", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         Row(Modifier.fillMaxWidth()) {

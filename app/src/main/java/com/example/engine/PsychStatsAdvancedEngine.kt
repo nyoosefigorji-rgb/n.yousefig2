@@ -11,6 +11,7 @@ import com.example.model.OutputNode
 import com.example.model.OutputSection
 import com.example.model.PivotRecord
 import com.example.model.PredefinedTableLooks
+import com.example.model.ScatterPoint
 import com.example.model.VariableDef
 import com.example.model.VariableType
 import java.util.Arrays
@@ -812,7 +813,8 @@ object PsychStatsAdvancedEngine {
         val se: DoubleArray,
         val wald: DoubleArray,
         val pVal: DoubleArray,
-        val predProbs: DoubleArray
+        val predProbs: DoubleArray,
+        val cov: DoubleArray
     )
 
     fun runBinaryLogisticRegression(
@@ -829,7 +831,16 @@ object PsychStatsAdvancedEngine {
         savePredProb: Boolean = false,
         savePredGroup: Boolean = false,
         options: AppOptions,
-        syntaxUsed: String
+        syntaxUsed: String,
+        deviationContrast: Boolean = false,
+        referenceFirst: Boolean = false,
+        selectionVarName: String? = null,
+        selectionValue: String? = null,
+        includeCorrelationsOfEstimates: Boolean = false,
+        includeCasewiseResiduals: Boolean = false,
+        outlierStdCut: Double = 2.0,
+        includeClassificationPlot: Boolean = false,
+        saveResiduals: Boolean = false
     ): ProcedureWithDatasetResult {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val alpha = (1.0 - confidenceLevel).coerceIn(0.001, 0.5)
@@ -846,10 +857,25 @@ object PsychStatsAdvancedEngine {
             return ProcedureWithDatasetResult(OutputSection(title = "Binary Logistic Regression", nodes = nodes))
         }
         val catSet = categoricalNames.toSet()
+        val selVar = selectionVarName?.takeIf { it.isNotBlank() }?.let { dataset.getVariable(it) }
+        val selTargetClean = selectionValue?.trim().orEmpty()
+        val selTargetNum = com.example.model.toLocalizedDoubleOrNull(selTargetClean)
+
+        fun matchesSelection(row: Map<String, String>): Boolean {
+            if (selVar == null || selTargetClean.isEmpty()) return true
+            val raw = row[selVar.name]
+            if (selVar.isMissingValue(raw)) return false
+            val rawTrim = raw.orEmpty().trim()
+            if (rawTrim == selTargetClean) return true
+            val rawNum = com.example.model.toLocalizedDoubleOrNull(rawTrim)
+            return rawNum != null && selTargetNum != null && abs(rawNum - selTargetNum) < 1e-9
+        }
 
         val activeWithIdx = dataset.activeCasesWithIndices()
         val dvValues = linkedSetOf<String>()
-        val rawCases = ArrayList<Pair<Int, Map<String, String>>>(activeWithIdx.size)
+        val selectedCases = ArrayList<Pair<Int, Map<String, String>>>(activeWithIdx.size)
+        val unselectedCases = ArrayList<Pair<Int, Map<String, String>>>()
+
         for ((idx, row) in activeWithIdx) {
             EngineCancellation.checkInterrupt(idx)
             val yr = row[dv.name]
@@ -864,14 +890,18 @@ object PsychStatsAdvancedEngine {
                 if (cv.name in catSet && xr.isNullOrBlank()) { ok = false; break }
             }
             if (ok) {
-                dvValues.add(yClean)
-                rawCases.add(idx to row)
+                if (matchesSelection(row)) {
+                    dvValues.add(yClean)
+                    selectedCases.add(idx to row)
+                } else {
+                    unselectedCases.add(idx to row)
+                }
             }
         }
 
         val sortedDvKeys = if (dv.type.isNumericLike) EngineOptimizations.sortedWithNumericKeys(dvValues) else dvValues.sorted()
         if (sortedDvKeys.size != 2) {
-            nodes.add(OutputNode.TextNode(title = "Logistic Error", body = "Dependent variable '${dv.name}' must have exactly 2 valid categories (found ${sortedDvKeys.size})."))
+            nodes.add(OutputNode.TextNode(title = "Logistic Error", body = "Dependent variable '${dv.name}' must have exactly 2 valid categories among selected cases (found ${sortedDvKeys.size})."))
             return ProcedureWithDatasetResult(OutputSection(title = "Binary Logistic Regression", nodes = nodes))
         }
         val negKey = sortedDvKeys[0]
@@ -879,18 +909,23 @@ object PsychStatsAdvancedEngine {
         val negLabel = dv.formatValue(negKey, true)
         val posLabel = dv.formatValue(posKey, true)
 
-        val n = rawCases.size
-        val missingCount = activeWithIdx.size - n
+        val n = selectedCases.size
+        val nUnsel = unselectedCases.size
+        val missingCount = activeWithIdx.size - n - nUnsel
+        val caseSummaryRecs = buildList {
+            add(PivotRecord(mapOf("Unweighted Cases" to "Selected Cases — Included in Analysis"), mapOf("N" to "$n", "Percent" to fmt1(if (activeWithIdx.isNotEmpty()) n * 100.0 / activeWithIdx.size else 0.0))))
+            add(PivotRecord(mapOf("Unweighted Cases" to "Missing Cases"), mapOf("N" to "$missingCount", "Percent" to fmt1(if (activeWithIdx.isNotEmpty()) missingCount * 100.0 / activeWithIdx.size else 0.0))))
+            if (selVar != null) {
+                add(PivotRecord(mapOf("Unweighted Cases" to "Unselected Cases"), mapOf("N" to "$nUnsel", "Percent" to fmt1(if (activeWithIdx.isNotEmpty()) nUnsel * 100.0 / activeWithIdx.size else 0.0))))
+            }
+            add(PivotRecord(mapOf("Unweighted Cases" to "Total"), mapOf("N" to "${activeWithIdx.size}", "Percent" to "100.0"), isTotalRow = true))
+        }
         nodes.add(
             PivotNode(
                 "Case Processing Summary", "Case Processing Summary",
                 listOf("Unweighted Cases"), listOf("Unweighted Cases"), emptyList(),
                 listOf("N", "Percent"),
-                listOf(
-                    PivotRecord(mapOf("Unweighted Cases" to "Included in Analysis"), mapOf("N" to "$n", "Percent" to fmt1(if (activeWithIdx.isNotEmpty()) n * 100.0 / activeWithIdx.size else 0.0))),
-                    PivotRecord(mapOf("Unweighted Cases" to "Missing Cases"), mapOf("N" to "$missingCount", "Percent" to fmt1(if (activeWithIdx.isNotEmpty()) missingCount * 100.0 / activeWithIdx.size else 0.0))),
-                    PivotRecord(mapOf("Unweighted Cases" to "Total"), mapOf("N" to "${activeWithIdx.size}", "Percent" to "100.0"), isTotalRow = true)
-                ),
+                caseSummaryRecs,
                 look
             )
         )
@@ -907,35 +942,50 @@ object PsychStatsAdvancedEngine {
             )
         )
 
-        // Build predictor columns (dummy-encoding categorical covariates relative to first level)
-        data class PredictorTerm(val termName: String, val colIndices: List<Int>)
+        // Helper for predictor vector encoding (supports Indicator/Deviation & Reference First/Last)
+        data class CatVarSpec(
+            val varDef: VariableDef,
+            val refLevel: String,
+            val encodedLevels: List<String>
+        )
         val colNames = mutableListOf<String>()
         val colArrays = mutableListOf<DoubleArray>()
-        val predictorTerms = mutableListOf<PredictorTerm>()
+        val catSpecsByCol = HashMap<Int, Pair<CatVarSpec, String>>()
+        val contVarByCol = HashMap<Int, VariableDef>()
 
         for (cv in covVars) {
             if (cv.name in catSet) {
-                val lvlsSet = rawCases.map { it.second[cv.name].orEmpty().trim() }.toSet()
+                val lvlsSet = selectedCases.map { it.second[cv.name].orEmpty().trim() }.toSet()
                 val lvls = if (cv.type.isNumericLike) EngineOptimizations.sortedWithNumericKeys(lvlsSet) else lvlsSet.sorted()
                 if (lvls.size < 2) continue
-                val idxs = mutableListOf<Int>()
-                for (li in 1 until lvls.size) {
+                val refLevel = if (referenceFirst) lvls.first() else lvls.last()
+                val nonRefLevels = lvls.filter { it != refLevel }
+                val spec = CatVarSpec(cv, refLevel, nonRefLevels)
+                nonRefLevels.forEachIndexed { paramIdx, lvl ->
                     val cIdx = colArrays.size
-                    val lvl = lvls[li]
-                    colNames.add("${cv.name}(${cv.formatValue(lvl, true)})")
-                    colArrays.add(DoubleArray(n) { rPos -> if (rawCases[rPos].second[cv.name].orEmpty().trim() == lvl) 1.0 else 0.0 })
-                    idxs.add(cIdx)
+                    val contrastTag = if (deviationContrast) "Dev" else "Ind"
+                    colNames.add("${cv.name}(${paramIdx + 1}:${cv.formatValue(lvl, true)}/$contrastTag)")
+                    colArrays.add(DoubleArray(n) { rPos ->
+                        val vRaw = selectedCases[rPos].second[cv.name].orEmpty().trim()
+                        when {
+                            vRaw == lvl -> 1.0
+                            deviationContrast && vRaw == refLevel -> -1.0
+                            else -> 0.0
+                        }
+                    })
+                    catSpecsByCol[cIdx] = spec to lvl
                 }
-                predictorTerms.add(PredictorTerm(cv.displayHeader(options.outputVarDisplay), idxs))
             } else {
                 val cIdx = colArrays.size
                 colNames.add(cv.displayHeader(options.outputVarDisplay))
-                colArrays.add(DoubleArray(n) { rPos -> rawCases[rPos].second[cv.name]!!.trim().toDouble() })
-                predictorTerms.add(PredictorTerm(cv.displayHeader(options.outputVarDisplay), listOf(cIdx)))
+                colArrays.add(DoubleArray(n) { rPos ->
+                    com.example.model.toLocalizedDoubleOrNull(selectedCases[rPos].second[cv.name]) ?: 0.0
+                })
+                contVarByCol[cIdx] = cv
             }
         }
 
-        val yBin = DoubleArray(n) { rPos -> if (rawCases[rPos].second[dv.name].orEmpty().trim() == posKey) 1.0 else 0.0 }
+        val yBin = DoubleArray(n) { rPos -> if (selectedCases[rPos].second[dv.name].orEmpty().trim() == posKey) 1.0 else 0.0 }
         val pCols = colArrays.size
         if (n <= pCols + 3 || pCols == 0) {
             nodes.add(OutputNode.TextNode(title = "Logistic Error", body = "Insufficient valid cases (N=$n) for $pCols predictor parameters."))
@@ -946,7 +996,6 @@ object PsychStatsAdvancedEngine {
         var currentDataset: Dataset? = null
 
         try {
-            // Block 0: Null (Intercept-Only) Model
             val fit0 = fitLogisticIRLS(yBin, colsArray, emptyList())
             val yPosCount = yBin.count { it >= 0.5 }
             val yNegCount = n - yPosCount
@@ -1006,9 +1055,9 @@ object PsychStatsAdvancedEngine {
                         look
                     )
                 )
+                Arrays.fill(fit0.cov, 0.0)
             }
 
-            // Select predictors according to method
             val selectedCols = mutableListOf<Int>()
             val stepLog = mutableListOf<String>()
             when (method) {
@@ -1030,9 +1079,13 @@ object PsychStatsAdvancedEngine {
                         if (bestJ >= 0 && bestP <= entryAlpha && bestFit != null) {
                             selectedCols.add(bestJ)
                             remaining.remove(bestJ)
+                            Arrays.fill(prevFit.cov, 0.0)
                             prevFit = bestFit
                             stepLog.add("Added ${colNames[bestJ]} (LR Sig.=${ProbabilityDistributions.formatSig(bestP)})")
-                        } else break
+                        } else {
+                            bestFit?.cov?.let { Arrays.fill(it, 0.0) }
+                            break
+                        }
                     }
                     if (selectedCols.isEmpty()) {
                         stepLog.add("No covariate met entry p <= ${formatAlpha(entryAlpha)}; falling back to Enter.")
@@ -1050,8 +1103,10 @@ object PsychStatsAdvancedEngine {
                             val subFit = fitLogisticIRLS(yBin, colsArray, sub) ?: continue
                             val chiDrop = max(0.0, subFit.minus2LL - fullFit.minus2LL)
                             val pDrop = ProbabilityDistributions.pValueChiSquare(chiDrop, 1.0)
+                            Arrays.fill(subFit.cov, 0.0)
                             if (pDrop > removalAlpha && pDrop > worstP) { worstP = pDrop; worstPos = pos }
                         }
+                        Arrays.fill(fullFit.cov, 0.0)
                         if (worstPos >= 0) {
                             val removed = selectedCols.removeAt(worstPos)
                             stepLog.add("Removed ${colNames[removed]} (LR Sig.=${ProbabilityDistributions.formatSig(worstP)})")
@@ -1066,231 +1121,416 @@ object PsychStatsAdvancedEngine {
                 return ProcedureWithDatasetResult(OutputSection(title = "Binary Logistic Regression", nodes = nodes))
             }
 
-            val ll0 = fit0.ll
-            val ll1 = fit1.ll
-            val m2ll0 = fit0.minus2LL
-            val m2ll1 = fit1.minus2LL
-            val modelChi2 = max(0.0, m2ll0 - m2ll1)
-            val modelDf = selectedCols.size.coerceAtLeast(1)
-            val modelSig = ProbabilityDistributions.pValueChiSquare(modelChi2, modelDf.toDouble())
-            val coxSnell = (1.0 - exp((2.0 / n) * (ll0 - ll1))).coerceIn(0.0, 1.0)
-            val maxR2 = (1.0 - exp((2.0 / n) * ll0)).coerceAtLeast(1e-9)
-            val nagelkerke = (coxSnell / maxR2).coerceIn(0.0, 1.0)
+            try {
+                val ll0 = fit0.ll
+                val ll1 = fit1.ll
+                val m2ll0 = fit0.minus2LL
+                val m2ll1 = fit1.minus2LL
+                val modelChi2 = max(0.0, m2ll0 - m2ll1)
+                val modelDf = selectedCols.size.coerceAtLeast(1)
+                val modelSig = ProbabilityDistributions.pValueChiSquare(modelChi2, modelDf.toDouble())
+                val coxSnell = (1.0 - exp((2.0 / n) * (ll0 - ll1))).coerceIn(0.0, 1.0)
+                val maxR2 = (1.0 - exp((2.0 / n) * ll0)).coerceAtLeast(1e-9)
+                val nagelkerke = (coxSnell / maxR2).coerceIn(0.0, 1.0)
 
-            nodes.add(
-                PivotNode(
-                    "Omnibus Tests of Model Coefficients", "Block 1: Omnibus Tests of Model Coefficients",
-                    listOf("Row"), listOf("Row"), emptyList(),
-                    listOf("Chi-square", "df", "Sig.", "Decision ($aStr)"),
-                    listOf("Step", "Block", "Model").map { lbl ->
-                        PivotRecord(
-                            mapOf("Row" to lbl),
-                            mapOf(
-                                "Chi-square" to fmt3(modelChi2),
-                                "df" to "$modelDf",
-                                "Sig." to ProbabilityDistributions.formatSig(modelSig),
-                                "Decision ($aStr)" to decisionLabel(modelSig, alpha)
-                            )
-                        )
-                    },
-                    look
-                )
-            )
-            nodes.add(
-                PivotNode(
-                    "Model Summary", "Model Summary",
-                    listOf("Step"), listOf("Step"), emptyList(),
-                    listOf("-2 Log likelihood", "Cox & Snell R Square", "Nagelkerke R Square"),
-                    listOf(
-                        PivotRecord(
-                            mapOf("Step" to "1 (${method.label})"),
-                            mapOf(
-                                "-2 Log likelihood" to fmt3(m2ll1),
-                                "Cox & Snell R Square" to fmt3(coxSnell),
-                                "Nagelkerke R Square" to fmt3(nagelkerke)
-                            )
-                        )
-                    ),
-                    look,
-                    footnote = if (stepLog.isNotEmpty()) stepLog.joinToString("; ") else ""
-                )
-            )
-
-            // Hosmer & Lemeshow Goodness-of-Fit Test
-            if (includeHosmerLemeshow && n >= 20) {
-                val sortedIdx = (0 until n).sortedBy { fit1.predProbs[it] }
-                val g = min(10, max(3, n / 5))
-                var hlChi2 = 0.0
-                val hlContRecs = mutableListOf<PivotRecord>()
-                for (grp in 0 until g) {
-                    val start = (grp * n) / g
-                    val end = ((grp + 1) * n) / g
-                    if (end <= start) continue
-                    val ng = end - start
-                    var obs1 = 0.0
-                    var exp1 = 0.0
-                    for (pos in start until end) {
-                        val idx = sortedIdx[pos]
-                        obs1 += yBin[idx]
-                        exp1 += fit1.predProbs[idx]
-                    }
-                    val obs0 = ng - obs1
-                    val exp0 = ng - exp1
-                    if (exp1 > 1e-9 && exp0 > 1e-9) {
-                        hlChi2 += (obs1 - exp1).pow(2) / exp1 + (obs0 - exp0).pow(2) / exp0
-                    }
-                    hlContRecs.add(
-                        PivotRecord(
-                            mapOf("Group" to "${grp + 1}"),
-                            mapOf(
-                                "Observed ($negLabel)" to fmt0(obs0),
-                                "Expected ($negLabel)" to fmt2(exp0),
-                                "Observed ($posLabel)" to fmt0(obs1),
-                                "Expected ($posLabel)" to fmt2(exp1),
-                                "Total" to "$ng"
-                            )
-                        )
-                    )
-                }
-                val hlDf = (g - 2).coerceAtLeast(1)
-                val hlSig = ProbabilityDistributions.pValueChiSquare(hlChi2, hlDf.toDouble())
                 nodes.add(
                     PivotNode(
-                        "Hosmer and Lemeshow Test", "Hosmer and Lemeshow Test",
-                        listOf("Step"), listOf("Step"), emptyList(),
+                        "Omnibus Tests of Model Coefficients", "Block 1: Omnibus Tests of Model Coefficients",
+                        listOf("Row"), listOf("Row"), emptyList(),
                         listOf("Chi-square", "df", "Sig.", "Decision ($aStr)"),
+                        listOf("Step", "Block", "Model").map { lbl ->
+                            PivotRecord(
+                                mapOf("Row" to lbl),
+                                mapOf(
+                                    "Chi-square" to fmt3(modelChi2),
+                                    "df" to "$modelDf",
+                                    "Sig." to ProbabilityDistributions.formatSig(modelSig),
+                                    "Decision ($aStr)" to decisionLabel(modelSig, alpha)
+                                )
+                            )
+                        },
+                        look
+                    )
+                )
+                nodes.add(
+                    PivotNode(
+                        "Model Summary", "Model Summary",
+                        listOf("Step"), listOf("Step"), emptyList(),
+                        listOf("-2 Log likelihood", "Cox & Snell R Square", "Nagelkerke R Square"),
                         listOf(
                             PivotRecord(
-                                mapOf("Step" to "1"),
+                                mapOf("Step" to "1 (${method.label})"),
                                 mapOf(
-                                    "Chi-square" to fmt3(hlChi2),
-                                    "df" to "$hlDf",
-                                    "Sig." to ProbabilityDistributions.formatSig(hlSig),
-                                    "Decision ($aStr)" to decisionLabel(hlSig, alpha)
+                                    "-2 Log likelihood" to fmt3(m2ll1),
+                                    "Cox & Snell R Square" to fmt3(coxSnell),
+                                    "Nagelkerke R Square" to fmt3(nagelkerke)
                                 )
                             )
                         ),
                         look,
-                        footnote = "Good model fit corresponds to non-significant Hosmer-Lemeshow Chi-Square (p >= $aStr)."
+                        footnote = if (stepLog.isNotEmpty()) stepLog.joinToString("; ") else ""
                     )
                 )
-            }
 
-            // Classification Table at cutoff
-            var tn = 0; var fp = 0; var fn = 0; var tp = 0
-            for (i in 0 until n) {
-                val obs1 = yBin[i] >= 0.5
-                val pred1 = fit1.predProbs[i] >= cut
-                if (!obs1 && !pred1) tn++
-                else if (!obs1 && pred1) fp++
-                else if (obs1 && !pred1) fn++
-                else tp++
-            }
-            val pct0 = if (tn + fp > 0) tn * 100.0 / (tn + fp) else 0.0
-            val pct1 = if (fn + tp > 0) tp * 100.0 / (fn + tp) else 0.0
-            val pctOverall = (tn + tp) * 100.0 / n
-            nodes.add(
-                PivotNode(
-                    "Classification Table", "Classification Table (Cut value = ${fmt2(cut)})",
-                    listOf("Observed"), listOf("Observed"), emptyList(),
-                    listOf("Predicted: $negLabel", "Predicted: $posLabel", "Percentage Correct"),
-                    listOf(
-                        PivotRecord(mapOf("Observed" to negLabel), mapOf("Predicted: $negLabel" to "$tn", "Predicted: $posLabel" to "$fp", "Percentage Correct" to fmt1(pct0))),
-                        PivotRecord(mapOf("Observed" to posLabel), mapOf("Predicted: $negLabel" to "$fn", "Predicted: $posLabel" to "$tp", "Percentage Correct" to fmt1(pct1))),
-                        PivotRecord(mapOf("Observed" to "Overall Percentage"), mapOf("Predicted: $negLabel" to "", "Predicted: $posLabel" to "", "Percentage Correct" to fmt1(pctOverall)), isTotalRow = true)
-                    ),
-                    look,
-                    footnote = "Sensitivity = ${fmt1(pct1)}%  |  Specificity = ${fmt1(pct0)}%"
+                if (includeHosmerLemeshow && n >= 20) {
+                    val sortedIdx = (0 until n).sortedBy { fit1.predProbs[it] }
+                    val g = min(10, max(3, n / 5))
+                    var hlChi2 = 0.0
+                    for (grp in 0 until g) {
+                        val start = (grp * n) / g
+                        val end = ((grp + 1) * n) / g
+                        if (end <= start) continue
+                        val ng = end - start
+                        var obs1 = 0.0
+                        var exp1 = 0.0
+                        for (pos in start until end) {
+                            val idx = sortedIdx[pos]
+                            obs1 += yBin[idx]
+                            exp1 += fit1.predProbs[idx]
+                        }
+                        val obs0 = ng - obs1
+                        val exp0 = ng - exp1
+                        if (exp1 > 1e-9 && exp0 > 1e-9) {
+                            hlChi2 += (obs1 - exp1).pow(2) / exp1 + (obs0 - exp0).pow(2) / exp0
+                        }
+                    }
+                    val hlDf = (g - 2).coerceAtLeast(1)
+                    val hlSig = ProbabilityDistributions.pValueChiSquare(hlChi2, hlDf.toDouble())
+                    nodes.add(
+                        PivotNode(
+                            "Hosmer and Lemeshow Test", "Hosmer and Lemeshow Test",
+                            listOf("Step"), listOf("Step"), emptyList(),
+                            listOf("Chi-square", "df", "Sig.", "Decision ($aStr)"),
+                            listOf(
+                                PivotRecord(
+                                    mapOf("Step" to "1"),
+                                    mapOf(
+                                        "Chi-square" to fmt3(hlChi2),
+                                        "df" to "$hlDf",
+                                        "Sig." to ProbabilityDistributions.formatSig(hlSig),
+                                        "Decision ($aStr)" to decisionLabel(hlSig, alpha)
+                                    )
+                                )
+                            ),
+                            look,
+                            footnote = "Good model fit corresponds to non-significant Hosmer-Lemeshow Chi-Square (p >= $aStr)."
+                        )
+                    )
+                }
+
+                // Evaluate predicted probabilities on unselected cases if selection variable is active
+                fun predictRowProb(row: Map<String, String>): Double {
+                    var eta = fit1.beta[0]
+                    selectedCols.forEachIndexed { pos, cIdx ->
+                        val catPair = catSpecsByCol[cIdx]
+                        val xVal = if (catPair != null) {
+                            val (spec, lvl) = catPair
+                            val raw = row[spec.varDef.name].orEmpty().trim()
+                            when {
+                                raw == lvl -> 1.0
+                                deviationContrast && raw == spec.refLevel -> -1.0
+                                else -> 0.0
+                            }
+                        } else {
+                            val cv = contVarByCol[cIdx]
+                            if (cv != null) com.example.model.toLocalizedDoubleOrNull(row[cv.name]) ?: 0.0 else 0.0
+                        }
+                        eta += fit1.beta[pos + 1] * xVal
+                    }
+                    return 1.0 / (1.0 + exp(-eta.coerceIn(-25.0, 25.0)))
+                }
+
+                // Classification Table (Selected + Unselected if present)
+                var tn = 0; var fp = 0; var fn = 0; var tp = 0
+                for (i in 0 until n) {
+                    val obs1 = yBin[i] >= 0.5
+                    val pred1 = fit1.predProbs[i] >= cut
+                    if (!obs1 && !pred1) tn++
+                    else if (!obs1 && pred1) fp++
+                    else if (obs1 && !pred1) fn++
+                    else tp++
+                }
+                val pct0 = if (tn + fp > 0) tn * 100.0 / (tn + fp) else 0.0
+                val pct1 = if (fn + tp > 0) tp * 100.0 / (fn + tp) else 0.0
+                val pctOverall = (tn + tp) * 100.0 / n
+                val classRecs = mutableListOf(
+                    PivotRecord(mapOf("Selection" to "Selected Cases", "Observed" to negLabel), mapOf("Predicted: $negLabel" to "$tn", "Predicted: $posLabel" to "$fp", "Percentage Correct" to fmt1(pct0))),
+                    PivotRecord(mapOf("Selection" to "Selected Cases", "Observed" to posLabel), mapOf("Predicted: $negLabel" to "$fn", "Predicted: $posLabel" to "$tp", "Percentage Correct" to fmt1(pct1))),
+                    PivotRecord(mapOf("Selection" to "Selected Cases", "Observed" to "Overall Percentage"), mapOf("Predicted: $negLabel" to "", "Predicted: $posLabel" to "", "Percentage Correct" to fmt1(pctOverall)), isTotalRow = true)
                 )
-            )
 
-            // Variables in the Equation
-            val zCrit = ProbabilityDistributions.normalInv(1.0 - alpha / 2.0)
-            val eqRecs = mutableListOf<PivotRecord>()
-            selectedCols.forEachIndexed { pos, colIdx ->
-                val b = fit1.beta[pos + 1]
-                val se = fit1.se[pos + 1]
-                val expB = exp(b.coerceIn(-20.0, 20.0))
-                val loExp = exp((b - zCrit * se).coerceIn(-20.0, 20.0))
-                val hiExp = exp((b + zCrit * se).coerceIn(-20.0, 20.0))
-                val sigV = fit1.pVal[pos + 1]
+                val unselProbs = if (selVar != null && unselectedCases.isNotEmpty()) {
+                    var uTn = 0; var uFp = 0; var uFn = 0; var uTp = 0
+                    val probs = DoubleArray(unselectedCases.size)
+                    unselectedCases.forEachIndexed { idx, (_, row) ->
+                        val pU = predictRowProb(row)
+                        probs[idx] = pU
+                        val obsKey = row[dv.name].orEmpty().trim()
+                        val obs1 = obsKey == posKey
+                        val pred1 = pU >= cut
+                        if (!obs1 && !pred1) uTn++
+                        else if (!obs1 && pred1) uFp++
+                        else if (obs1 && !pred1) uFn++
+                        else uTp++
+                    }
+                    val uTotal = (uTn + uFp + uFn + uTp).coerceAtLeast(1)
+                    val uPct0 = if (uTn + uFp > 0) uTn * 100.0 / (uTn + uFp) else 0.0
+                    val uPct1 = if (uFn + uTp > 0) uTp * 100.0 / (uFn + uTp) else 0.0
+                    val uPctAll = (uTn + uTp) * 100.0 / uTotal
+                    classRecs.add(PivotRecord(mapOf("Selection" to "Unselected Cases", "Observed" to negLabel), mapOf("Predicted: $negLabel" to "$uTn", "Predicted: $posLabel" to "$uFp", "Percentage Correct" to fmt1(uPct0))))
+                    classRecs.add(PivotRecord(mapOf("Selection" to "Unselected Cases", "Observed" to posLabel), mapOf("Predicted: $negLabel" to "$uFn", "Predicted: $posLabel" to "$uTp", "Percentage Correct" to fmt1(uPct1))))
+                    classRecs.add(PivotRecord(mapOf("Selection" to "Unselected Cases", "Observed" to "Overall Percentage"), mapOf("Predicted: $negLabel" to "", "Predicted: $posLabel" to "", "Percentage Correct" to fmt1(uPctAll)), isTotalRow = true))
+                    probs
+                } else null
+
+                val clsDims = if (selVar != null && unselectedCases.isNotEmpty()) listOf("Selection", "Observed") else listOf("Observed")
+                val finalClsRecs = if (clsDims.size == 1) {
+                    classRecs.map { PivotRecord(mapOf("Observed" to it.dimensions["Observed"].orEmpty()), it.metrics, it.numericMetrics, it.isTotalRow) }
+                } else classRecs
+                nodes.add(
+                    PivotNode(
+                        "Classification Table", "Classification Table (Cut value = ${fmt2(cut)})",
+                        clsDims, clsDims, emptyList(),
+                        listOf("Predicted: $negLabel", "Predicted: $posLabel", "Percentage Correct"),
+                        finalClsRecs,
+                        look,
+                        footnote = "Selected Sensitivity = ${fmt1(pct1)}%  |  Specificity = ${fmt1(pct0)}%"
+                    )
+                )
+
+                // Variables in the Equation
+                val zCrit = ProbabilityDistributions.normalInv(1.0 - alpha / 2.0)
+                val eqRecs = mutableListOf<PivotRecord>()
+                selectedCols.forEachIndexed { pos, colIdx ->
+                    val b = fit1.beta[pos + 1]
+                    val se = fit1.se[pos + 1]
+                    val expB = exp(b.coerceIn(-20.0, 20.0))
+                    val loExp = exp((b - zCrit * se).coerceIn(-20.0, 20.0))
+                    val hiExp = exp((b + zCrit * se).coerceIn(-20.0, 20.0))
+                    val sigV = fit1.pVal[pos + 1]
+                    eqRecs.add(
+                        PivotRecord(
+                            mapOf("Variable" to colNames[colIdx]),
+                            mapOf(
+                                "B" to fmt3(b),
+                                "S.E." to fmt3(se),
+                                "Wald" to fmt3(fit1.wald[pos + 1]),
+                                "df" to "1",
+                                "Sig." to ProbabilityDistributions.formatSig(sigV),
+                                "Exp(B)" to fmt3(expB),
+                                "$ciLabel CI Lo Exp(B)" to fmt3(loExp),
+                                "$ciLabel CI Hi Exp(B)" to fmt3(hiExp),
+                                "Decision ($aStr)" to decisionLabel(sigV, alpha)
+                            )
+                        )
+                    )
+                }
                 eqRecs.add(
                     PivotRecord(
-                        mapOf("Variable" to colNames[colIdx]),
+                        mapOf("Variable" to "Constant"),
                         mapOf(
-                            "B" to fmt3(b),
-                            "S.E." to fmt3(se),
-                            "Wald" to fmt3(fit1.wald[pos + 1]),
+                            "B" to fmt3(fit1.beta[0]),
+                            "S.E." to fmt3(fit1.se[0]),
+                            "Wald" to fmt3(fit1.wald[0]),
                             "df" to "1",
-                            "Sig." to ProbabilityDistributions.formatSig(sigV),
-                            "Exp(B)" to fmt3(expB),
-                            "$ciLabel CI Lo Exp(B)" to fmt3(loExp),
-                            "$ciLabel CI Hi Exp(B)" to fmt3(hiExp),
-                            "Decision ($aStr)" to decisionLabel(sigV, alpha)
+                            "Sig." to ProbabilityDistributions.formatSig(fit1.pVal[0]),
+                            "Exp(B)" to fmt3(exp(fit1.beta[0].coerceIn(-20.0, 20.0))),
+                            "$ciLabel CI Lo Exp(B)" to "",
+                            "$ciLabel CI Hi Exp(B)" to "",
+                            "Decision ($aStr)" to ""
                         )
                     )
                 )
-            }
-            eqRecs.add(
-                PivotRecord(
-                    mapOf("Variable" to "Constant"),
-                    mapOf(
-                        "B" to fmt3(fit1.beta[0]),
-                        "S.E." to fmt3(fit1.se[0]),
-                        "Wald" to fmt3(fit1.wald[0]),
-                        "df" to "1",
-                        "Sig." to ProbabilityDistributions.formatSig(fit1.pVal[0]),
-                        "Exp(B)" to fmt3(exp(fit1.beta[0].coerceIn(-20.0, 20.0))),
-                        "$ciLabel CI Lo Exp(B)" to "",
-                        "$ciLabel CI Hi Exp(B)" to "",
-                        "Decision ($aStr)" to ""
+                nodes.add(
+                    PivotNode(
+                        "Variables in the Equation", "Variables in the Equation",
+                        listOf("Variable"), listOf("Variable"), emptyList(),
+                        eqRecs.first().metrics.keys.toList(), eqRecs, look
                     )
                 )
-            )
-            nodes.add(
-                PivotNode(
-                    "Variables in the Equation", "Variables in the Equation",
-                    listOf("Variable"), listOf("Variable"), emptyList(),
-                    eqRecs.first().metrics.keys.toList(), eqRecs, look
-                )
-            )
 
-            // Save predicted probability (PRE_1) and predicted group (PGR_1) if requested
-            if (savePredProb || savePredGroup) {
-                var dsOut = dataset
-                val casePosByOrig = HashMap<Int, Int>(n)
-                rawCases.forEachIndexed { pos, (origIdx, _) -> casePosByOrig[origIdx] = pos }
-
-                if (savePredProb) {
-                    val pVarName = uniqueVarName(dsOut, "PRE_1")
-                    val pDef = VariableDef(name = pVarName, type = VariableType.NUMERIC, decimals = 4, label = "Predicted probability ($depVarName)", measure = MeasurementLevel.SCALE)
-                    val newVars = dsOut.variables + pDef
-                    val newCases = CompactRowMap.updateColumnAcrossCases(dsOut.cases, newVars.map { it.name }, pVarName) { rowIdx, _ ->
-                        val pos = casePosByOrig[rowIdx]
-                        if (pos != null) fmt4(fit1.predProbs[pos]) else ""
+                // Correlation Matrix of Parameter Estimates
+                if (includeCorrelationsOfEstimates) {
+                    val m = selectedCols.size + 1
+                    val paramLabels = listOf("Constant") + selectedCols.map { colNames[it] }
+                    val corrRecs = mutableListOf<PivotRecord>()
+                    for (a in 0 until m) {
+                        val metrics = LinkedHashMap<String, String>(m)
+                        for (b in 0 until m) {
+                            val r = fit1.cov[a * m + b] / (fit1.se[a] * fit1.se[b]).coerceAtLeast(1e-12)
+                            metrics[paramLabels[b]] = fmt3(r.coerceIn(-1.0, 1.0))
+                        }
+                        corrRecs.add(PivotRecord(mapOf("Parameter" to paramLabels[a]), metrics))
                     }
-                    dsOut = dsOut.copy(variables = newVars, cases = newCases)
-                }
-                if (savePredGroup) {
-                    val gVarName = uniqueVarName(dsOut, "PGR_1")
-                    val gDef = VariableDef(
-                        name = gVarName,
-                        type = if (dv.type.isNumericLike) VariableType.NUMERIC else VariableType.STRING,
-                        decimals = 0,
-                        label = "Predicted group ($depVarName)",
-                        valueLabels = mapOf(negKey to negLabel, posKey to posLabel),
-                        measure = MeasurementLevel.NOMINAL
+                    nodes.add(
+                        PivotNode(
+                            "Correlation Matrix", "Correlation Matrix of Parameter Estimates",
+                            listOf("Parameter"), listOf("Parameter"), emptyList(),
+                            paramLabels, corrRecs, look
+                        )
                     )
-                    val newVars = dsOut.variables + gDef
-                    val newCases = CompactRowMap.updateColumnAcrossCases(dsOut.cases, newVars.map { it.name }, gVarName) { rowIdx, _ ->
-                        val pos = casePosByOrig[rowIdx]
-                        if (pos != null) {
-                            if (fit1.predProbs[pos] >= cut) posKey else negKey
-                        } else ""
-                    }
-                    dsOut = dsOut.copy(variables = newVars, cases = newCases)
                 }
-                currentDataset = dsOut
+
+                // Compute residuals / leverage for Casewise Listing & Save Residuals
+                val resArr = DoubleArray(n)
+                val lreArr = DoubleArray(n)
+                val zreArr = DoubleArray(n)
+                val sreArr = DoubleArray(n)
+                val devArr = DoubleArray(n)
+                if (includeCasewiseResiduals || saveResiduals) {
+                    val m = selectedCols.size + 1
+                    val rowBuf = DoubleArray(m)
+                    for (i in 0 until n) {
+                        val p = fit1.predProbs[i].coerceIn(1e-7, 1.0 - 1e-7)
+                        val r = yBin[i] - p
+                        resArr[i] = r
+                        val w = (p * (1.0 - p)).coerceAtLeast(1e-7)
+                        lreArr[i] = r / w
+                        val zre = r / sqrt(w)
+                        zreArr[i] = zre
+                        val devSq = (-2.0 * (yBin[i] * ln(p) + (1.0 - yBin[i]) * ln(1.0 - p))).coerceAtLeast(0.0)
+                        val sign = if (r >= 0.0) 1.0 else -1.0
+                        devArr[i] = sign * sqrt(devSq)
+
+                        rowBuf[0] = 1.0
+                        for (pos in selectedCols.indices) rowBuf[pos + 1] = colsArray[selectedCols[pos]][i]
+                        var quad = 0.0
+                        for (a in 0 until m) for (b in 0 until m) quad += rowBuf[a] * fit1.cov[a * m + b] * rowBuf[b]
+                        val h = (w * quad).coerceIn(0.0, 0.99)
+                        sreArr[i] = sign * sqrt(devSq + h * zre * zre)
+                    }
+                    Arrays.fill(rowBuf, 0.0)
+                }
+
+                if (includeCasewiseResiduals) {
+                    val outlierRecs = mutableListOf<PivotRecord>()
+                    val cutStd = outlierStdCut.coerceAtLeast(0.5)
+                    for (i in 0 until n) {
+                        if (abs(zreArr[i]) >= cutStd) {
+                            val obsLbl = if (yBin[i] >= 0.5) posLabel else negLabel
+                            val predLbl = if (fit1.predProbs[i] >= cut) posLabel else negLabel
+                            outlierRecs.add(
+                                PivotRecord(
+                                    mapOf("Case" to "${selectedCases[i].first + 1}"),
+                                    mapOf(
+                                        "Observed" to obsLbl,
+                                        "Predicted" to fmt3(fit1.predProbs[i]),
+                                        "Pred. Group" to predLbl,
+                                        "Resid" to fmt3(resArr[i]),
+                                        "ZResid" to fmt3(zreArr[i])
+                                    )
+                                )
+                            )
+                            if (outlierRecs.size >= 100) break
+                        }
+                    }
+                    if (outlierRecs.isNotEmpty()) {
+                        nodes.add(
+                            PivotNode(
+                                "Casewise List", "Casewise List (|ZResid| >= ${fmt2(cutStd)})",
+                                listOf("Case"), listOf("Case"), emptyList(),
+                                listOf("Observed", "Predicted", "Pred. Group", "Resid", "ZResid"),
+                                outlierRecs, look
+                            )
+                        )
+                    } else {
+                        nodes.add(
+                            OutputNode.TextNode(
+                                title = "Casewise List",
+                                body = "No cases had |ZResid| >= ${fmt2(cutStd)}."
+                            )
+                        )
+                    }
+                }
+
+                if (includeClassificationPlot) {
+                    val binLabels = (0 until 10).map { fmt2(it * 0.1 + 0.05) }
+                    val negCounts = DoubleArray(10)
+                    val posCounts = DoubleArray(10)
+                    for (i in 0 until n) {
+                        val b = (fit1.predProbs[i] * 10.0).toInt().coerceIn(0, 9)
+                        if (yBin[i] >= 0.5) posCounts[b] += 1.0 else negCounts[b] += 1.0
+                    }
+                    nodes.add(
+                        OutputNode.ChartNode(
+                            label = "Observed Groups and Predicted Probabilities",
+                            chartSpec = ChartSpec(
+                                chartType = ChartType.STACKED_BAR,
+                                title = "Observed Groups and Predicted Probabilities",
+                                subtitle = "Predicted Probability of Membership for $posLabel (Cut = ${fmt2(cut)})",
+                                xAxisLabel = "Predicted Probability",
+                                yAxisLabel = "Frequency",
+                                categories = binLabels,
+                                series = listOf(
+                                    ChartBarSeries("Observed: $negLabel", negCounts.toList()),
+                                    ChartBarSeries("Observed: $posLabel", posCounts.toList())
+                                )
+                            )
+                        )
+                    )
+                }
+
+                // Save predicted probabilities, group, and residuals if requested
+                if (savePredProb || savePredGroup || saveResiduals) {
+                    var dsOut = dataset
+                    val probByRow = HashMap<Int, Double>(n + nUnsel)
+                    val selPosByOrig = HashMap<Int, Int>(n)
+                    selectedCases.forEachIndexed { pos, (origIdx, _) ->
+                        probByRow[origIdx] = fit1.predProbs[pos]
+                        selPosByOrig[origIdx] = pos
+                    }
+                    if (unselProbs != null) {
+                        unselectedCases.forEachIndexed { pos, (origIdx, _) -> probByRow[origIdx] = unselProbs[pos] }
+                    }
+
+                    if (savePredProb) {
+                        val pVarName = uniqueVarName(dsOut, "PRE_1")
+                        val pDef = VariableDef(name = pVarName, type = VariableType.NUMERIC, decimals = 4, label = "Predicted probability ($depVarName)", measure = MeasurementLevel.SCALE)
+                        val newVars = dsOut.variables + pDef
+                        val newCases = CompactRowMap.updateColumnAcrossCases(dsOut.cases, newVars.map { it.name }, pVarName) { rowIdx, _ ->
+                            probByRow[rowIdx]?.let { fmt4(it) } ?: ""
+                        }
+                        dsOut = dsOut.copy(variables = newVars, cases = newCases)
+                    }
+                    if (savePredGroup) {
+                        val gVarName = uniqueVarName(dsOut, "PGR_1")
+                        val gDef = VariableDef(
+                            name = gVarName,
+                            type = if (dv.type.isNumericLike) VariableType.NUMERIC else VariableType.STRING,
+                            decimals = 0,
+                            label = "Predicted group ($depVarName)",
+                            valueLabels = mapOf(negKey to negLabel, posKey to posLabel),
+                            measure = MeasurementLevel.NOMINAL
+                        )
+                        val newVars = dsOut.variables + gDef
+                        val newCases = CompactRowMap.updateColumnAcrossCases(dsOut.cases, newVars.map { it.name }, gVarName) { rowIdx, _ ->
+                            probByRow[rowIdx]?.let { if (it >= cut) posKey else negKey } ?: ""
+                        }
+                        dsOut = dsOut.copy(variables = newVars, cases = newCases)
+                    }
+                    if (saveResiduals) {
+                        val residualCols = listOf(
+                            Triple("RES_1", "Unstandardized Residual ($depVarName)", resArr),
+                            Triple("LRE_1", "Logit Residual ($depVarName)", lreArr),
+                            Triple("SRE_1", "Studentized Residual ($depVarName)", sreArr),
+                            Triple("ZRE_1", "Standardized Residual ($depVarName)", zreArr),
+                            Triple("DEV_1", "Deviance Residual ($depVarName)", devArr)
+                        )
+                        for ((baseCol, lbl, arr) in residualCols) {
+                            val rName = uniqueVarName(dsOut, baseCol)
+                            val rDef = VariableDef(name = rName, type = VariableType.NUMERIC, decimals = 4, label = lbl, measure = MeasurementLevel.SCALE)
+                            val newVars = dsOut.variables + rDef
+                            val newCases = CompactRowMap.updateColumnAcrossCases(dsOut.cases, newVars.map { it.name }, rName) { rowIdx, _ ->
+                                val pos = selPosByOrig[rowIdx]
+                                if (pos != null && arr[pos].isFinite()) fmt4(arr[pos]) else ""
+                            }
+                            dsOut = dsOut.copy(variables = newVars, cases = newCases)
+                        }
+                    }
+                    currentDataset = dsOut
+                }
+            } finally {
+                Arrays.fill(fit1.cov, 0.0)
             }
         } finally {
             Arrays.fill(yBin, 0.0)
@@ -1351,7 +1591,7 @@ object PsychStatsAdvancedEngine {
                 }
                 for (a in 0 until m) {
                     for (b in 0 until a) xtwx[a * m + b] = xtwx[b * m + a]
-                    xtwx[a * m + a] += 1e-7 // tiny ridge safeguard against separation
+                    xtwx[a * m + a] += 1e-7
                 }
                 val delta = ProbabilityDistributions.solveLinearSystem(xtwx, xtwz, m) ?: break
                 var step = 1.0
@@ -1372,7 +1612,6 @@ object PsychStatsAdvancedEngine {
                 if (!accepted || maxDelta < 1e-6) break
             }
 
-            // Final Fisher Information matrix at converged beta for SE & Wald
             Arrays.fill(xtwx, 0.0)
             for (i in 0 until n) {
                 var eta = beta[0]
@@ -1395,7 +1634,6 @@ object PsychStatsAdvancedEngine {
             val se = DoubleArray(m) { j -> sqrt(cov[j * m + j].coerceAtLeast(0.0)) }
             val wald = DoubleArray(m) { j -> if (se[j] > 1e-12) (beta[j] / se[j]).pow(2) else 0.0 }
             val pVals = DoubleArray(m) { j -> ProbabilityDistributions.pValueChiSquare(wald[j], 1.0) }
-            Arrays.fill(cov, 0.0)
 
             return LogisticFit(
                 ll = currentLl,
@@ -1404,7 +1642,8 @@ object PsychStatsAdvancedEngine {
                 se = se,
                 wald = wald,
                 pVal = pVals,
-                predProbs = probs
+                predProbs = probs,
+                cov = cov
             )
         } finally {
             Arrays.fill(xtwx, 0.0); Arrays.fill(xtwz, 0.0); Arrays.fill(rowBuf, 0.0)
@@ -1431,26 +1670,49 @@ object PsychStatsAdvancedEngine {
         savePredGroup: Boolean = false,
         alpha: Double = 0.05,
         options: AppOptions,
-        syntaxUsed: String
+        syntaxUsed: String,
+        useStepwiseWilks: Boolean = false,
+        fEntry: Double = 3.84,
+        fRemoval: Double = 2.71,
+        selectionVarName: String? = null,
+        selectionValue: String? = null,
+        includeUnstandardizedCoeffs: Boolean = false,
+        includeSeparateGroupCov: Boolean = false,
+        includeCasewiseStats: Boolean = false,
+        includeCombinedPlot: Boolean = true
     ): ProcedureWithDatasetResult {
         val look = PredefinedTableLooks.byId(options.defaultTableLookId)
         val cleanAlpha = alpha.coerceIn(0.001, 0.5)
         val aStr = formatAlpha(cleanAlpha)
         val gVar = dataset.getVariable(groupVarName)
-        val indVars = independentVars.distinct().mapNotNull { dataset.getVariable(it) }.filter { it.name != groupVarName }
+        val rawIndVars = independentVars.distinct().mapNotNull { dataset.getVariable(it) }.filter { it.name != groupVarName }
         val nodes = mutableListOf<OutputNode>(OutputNode.TitleNode(text = "Discriminant Analysis"))
         if (options.viewerShowLog) nodes.add(OutputNode.LogNode(syntax = syntaxUsed))
 
-        val p = indVars.size
-        if (gVar == null || p < 1) {
+        val pRaw = rawIndVars.size
+        if (gVar == null || pRaw < 1) {
             nodes.add(OutputNode.TextNode(title = "Discriminant Error", body = "Select a Grouping Variable and at least 1 numeric Independent Variable."))
             return ProcedureWithDatasetResult(OutputSection(title = "Discriminant Analysis", nodes = nodes))
         }
 
+        val selVar = selectionVarName?.takeIf { it.isNotBlank() }?.let { dataset.getVariable(it) }
+        val selTargetClean = selectionValue?.trim().orEmpty()
+        val selTargetNum = com.example.model.toLocalizedDoubleOrNull(selTargetClean)
+        fun matchesSelection(row: Map<String, String>): Boolean {
+            if (selVar == null || selTargetClean.isEmpty()) return true
+            val raw = row[selVar.name]
+            if (selVar.isMissingValue(raw)) return false
+            val rawTrim = raw.orEmpty().trim()
+            if (rawTrim == selTargetClean) return true
+            val rawNum = com.example.model.toLocalizedDoubleOrNull(rawTrim)
+            return rawNum != null && selTargetNum != null && abs(rawNum - selTargetNum) < 1e-9
+        }
+
         val activeWithIdx = dataset.activeCasesWithIndices()
-        data class DiscCase(val origIdx: Int, val groupKey: String, val x: DoubleArray)
+        data class DiscCase(val origIdx: Int, val groupKey: String, val x: DoubleArray, val isSelected: Boolean)
         val grouped = linkedMapOf<String, MutableList<DiscCase>>()
-        val tmp = DoubleArray(p)
+        val unselectedCases = ArrayList<DiscCase>()
+        val tmp = DoubleArray(pRaw)
 
         try {
             var pos = 0
@@ -1465,14 +1727,22 @@ object PsychStatsAdvancedEngine {
                     if (gNum < groupMin || gNum > groupMax) continue
                 }
                 var ok = true
-                for (j in 0 until p) {
-                    val xr = r[indVars[j].name]
-                    if (indVars[j].isMissingValue(xr)) { ok = false; break }
+                for (j in 0 until pRaw) {
+                    val xr = r[rawIndVars[j].name]
+                    if (rawIndVars[j].isMissingValue(xr)) { ok = false; break }
                     val d = com.example.model.toLocalizedDoubleOrNull(xr)
                     if (d == null) { ok = false; break }
                     tmp[j] = d
                 }
-                if (ok) grouped.getOrPut(gKey) { mutableListOf() }.add(DiscCase(origIdx, gKey, tmp.copyOf()))
+                if (ok) {
+                    val isSel = matchesSelection(r)
+                    val dc = DiscCase(origIdx, gKey, tmp.copyOf(), isSel)
+                    if (isSel) {
+                        grouped.getOrPut(gKey) { mutableListOf() }.add(dc)
+                    } else {
+                        unselectedCases.add(dc)
+                    }
+                }
             }
         } finally {
             Arrays.fill(tmp, 0.0)
@@ -1482,30 +1752,227 @@ object PsychStatsAdvancedEngine {
             .filter { (grouped[it]?.size ?: 0) >= 2 }
         val gCount = sortedKeys.size
         if (gCount < 2) {
-            nodes.add(OutputNode.TextNode(title = "Discriminant Error", body = "Grouping variable requires at least 2 valid groups with >= 2 cases each."))
+            nodes.add(OutputNode.TextNode(title = "Discriminant Error", body = "Grouping variable requires at least 2 valid selected groups with >= 2 cases each."))
             return ProcedureWithDatasetResult(OutputSection(title = "Discriminant Analysis", nodes = nodes))
         }
 
-        val allCases = sortedKeys.flatMap { grouped[it]!! }
-        val n = allCases.size
-        if (n <= gCount + p) {
-            nodes.add(OutputNode.TextNode(title = "Discriminant Error", body = "Insufficient valid cases (N=$n) relative to groups ($gCount) and predictors ($p)."))
+        val selectedCases = sortedKeys.flatMap { grouped[it]!! }
+        val n = selectedCases.size
+        if (n <= gCount + pRaw) {
+            nodes.add(OutputNode.TextNode(title = "Discriminant Error", body = "Insufficient valid cases (N=$n) relative to groups ($gCount) and predictors ($pRaw)."))
             return ProcedureWithDatasetResult(OutputSection(title = "Discriminant Analysis", nodes = nodes))
         }
+
+        // Compute full W_raw and T_raw for Stepwise Wilks' Lambda variable selection (if enabled)
+        val rawGMeans = Array(gCount) { DoubleArray(pRaw) }
+        val rawGrandMean = DoubleArray(pRaw)
+        val gSizes = IntArray(gCount)
+        val wRaw = DoubleArray(pRaw * pRaw)
+        val tRaw = DoubleArray(pRaw * pRaw)
+        val bRaw = DoubleArray(pRaw * pRaw)
+
+        sortedKeys.forEachIndexed { g, key ->
+            val list = grouped[key]!!
+            gSizes[g] = list.size
+            for (c in list) for (j in 0 until pRaw) {
+                rawGMeans[g][j] += c.x[j]
+                rawGrandMean[j] += c.x[j]
+            }
+            for (j in 0 until pRaw) rawGMeans[g][j] /= list.size
+        }
+        for (j in 0 until pRaw) rawGrandMean[j] /= n
+
+        sortedKeys.forEachIndexed { g, key ->
+            val list = grouped[key]!!
+            val ng = list.size
+            for (c in list) {
+                for (i in 0 until pRaw) {
+                    val di = c.x[i] - rawGMeans[g][i]
+                    for (j in i until pRaw) wRaw[i * pRaw + j] += di * (c.x[j] - rawGMeans[g][j])
+                }
+            }
+            for (i in 0 until pRaw) {
+                val di = rawGMeans[g][i] - rawGrandMean[i]
+                for (j in i until pRaw) bRaw[i * pRaw + j] += ng * di * (rawGMeans[g][j] - rawGrandMean[j])
+            }
+        }
+        for (i in 0 until pRaw) for (j in i until pRaw) {
+            wRaw[j * pRaw + i] = wRaw[i * pRaw + j]
+            bRaw[j * pRaw + i] = bRaw[i * pRaw + j]
+            tRaw[i * pRaw + j] = wRaw[i * pRaw + j] + bRaw[i * pRaw + j]
+            tRaw[j * pRaw + i] = tRaw[i * pRaw + j]
+        }
+
+        // Group Statistics & Tests of Equality on all rawIndVars (matches SPSS)
+        val dfW = (n - gCount).toDouble()
+        val dfB = (gCount - 1).toDouble()
+        if (includeDescriptives) {
+            val gsRecs = mutableListOf<PivotRecord>()
+            sortedKeys.forEachIndexed { g, key ->
+                val gLbl = gVar.formatValue(key, true)
+                val list = grouped[key]!!
+                for (j in 0 until pRaw) {
+                    val sd = sqrt(list.sumOf { (it.x[j] - rawGMeans[g][j]).pow(2) } / (gSizes[g] - 1).coerceAtLeast(1))
+                    gsRecs.add(
+                        PivotRecord(
+                            mapOf("Group" to gLbl, "Variable" to rawIndVars[j].displayHeader(options.outputVarDisplay)),
+                            mapOf("Mean" to fmt3(rawGMeans[g][j]), "Std. Deviation" to fmt3(sd), "Valid N" to "${gSizes[g]}")
+                        )
+                    )
+                }
+            }
+            nodes.add(
+                PivotNode(
+                    "Group Statistics", "Group Statistics",
+                    listOf("Group", "Variable"), listOf("Group", "Variable"), emptyList(),
+                    listOf("Mean", "Std. Deviation", "Valid N"), gsRecs, look
+                )
+            )
+        }
+        if (includeAnova) {
+            val eqRecs = (0 until pRaw).map { j ->
+                val wjj = wRaw[j * pRaw + j].coerceAtLeast(1e-12)
+                val tjj = tRaw[j * pRaw + j].coerceAtLeast(1e-12)
+                val bjj = bRaw[j * pRaw + j].coerceAtLeast(0.0)
+                val lambda = (wjj / tjj).coerceIn(0.0, 1.0)
+                val f = (bjj / dfB) / (wjj / dfW)
+                val sig = ProbabilityDistributions.pValueF(f, dfB, dfW)
+                PivotRecord(
+                    mapOf("Variable" to rawIndVars[j].displayHeader(options.outputVarDisplay)),
+                    mapOf(
+                        "Wilks' Lambda" to fmt3(lambda),
+                        "F" to fmt3(f),
+                        "df1" to "${dfB.toInt()}",
+                        "df2" to "${dfW.toInt()}",
+                        "Sig." to ProbabilityDistributions.formatSig(sig),
+                        "Decision ($aStr)" to decisionLabel(sig, cleanAlpha)
+                    )
+                )
+            }
+            nodes.add(
+                PivotNode(
+                    "Tests of Equality of Group Means", "Tests of Equality of Group Means",
+                    listOf("Variable"), listOf("Variable"), emptyList(),
+                    eqRecs.first().metrics.keys.toList(), eqRecs, look
+                )
+            )
+        }
+
+        fun subWilksLambda(subset: List<Int>): Double {
+            val m = subset.size
+            if (m == 0) return 1.0
+            val wSub = DoubleArray(m * m)
+            val tSub = DoubleArray(m * m)
+            for (a in 0 until m) for (b in 0 until m) {
+                val ia = subset[a]; val ib = subset[b]
+                wSub[a * m + b] = wRaw[ia * pRaw + ib] + if (a == b) 1e-10 else 0.0
+                tSub[a * m + b] = tRaw[ia * pRaw + ib] + if (a == b) 1e-10 else 0.0
+            }
+            val detW = ProbabilityDistributions.determinant(wSub, m).coerceAtLeast(1e-24)
+            val detT = ProbabilityDistributions.determinant(tSub, m).coerceAtLeast(1e-24)
+            return (detW / detT).coerceIn(1e-12, 1.0)
+        }
+
+        val activeVarIndices: List<Int>
+        if (useStepwiseWilks && pRaw >= 2) {
+            val inSet = mutableListOf<Int>()
+            val stepRecs = mutableListOf<PivotRecord>()
+            var stepNo = 1
+            for (iter in 0 until 2 * pRaw) {
+                EngineCancellation.checkNow()
+                val curLam = subWilksLambda(inSet)
+                var removedAny = false
+                if (inSet.size > 1) {
+                    var bestRemIdx = -1
+                    var minF = Double.POSITIVE_INFINITY
+                    var remLamBest = curLam
+                    for (pos in inSet.indices) {
+                        val sub = inSet.filterIndexed { i, _ -> i != pos }
+                        val lamWithout = subWilksLambda(sub)
+                        val fRem = ((n - gCount - inSet.size + 1).coerceAtLeast(1).toDouble() / dfB) *
+                            ((lamWithout - curLam).coerceAtLeast(0.0) / curLam.coerceAtLeast(1e-12))
+                        if (fRem < minF) { minF = fRem; bestRemIdx = pos; remLamBest = lamWithout }
+                    }
+                    if (bestRemIdx >= 0 && minF < fRemoval) {
+                        val remVarIdx = inSet.removeAt(bestRemIdx)
+                        stepRecs.add(
+                            PivotRecord(
+                                mapOf("Step" to "$stepNo", "Action" to "Removed"),
+                                mapOf("Variable" to rawIndVars[remVarIdx].name, "Exact F" to fmt3(minF), "Wilks' Lambda" to fmt3(remLamBest))
+                            )
+                        )
+                        stepNo++
+                        removedAny = true
+                    }
+                }
+                if (removedAny) continue
+
+                var bestCand = -1
+                var bestF = -1.0
+                var bestLam = curLam
+                for (cand in 0 until pRaw) {
+                    if (cand in inSet) continue
+                    val lamWith = subWilksLambda(inSet + cand)
+                    val fEnt = ((n - gCount - inSet.size).coerceAtLeast(1).toDouble() / dfB) *
+                        ((curLam - lamWith).coerceAtLeast(0.0) / lamWith.coerceAtLeast(1e-12))
+                    if (fEnt > bestF) { bestF = fEnt; bestCand = cand; bestLam = lamWith }
+                }
+                if (bestCand >= 0 && bestF >= fEntry) {
+                    inSet.add(bestCand)
+                    stepRecs.add(
+                        PivotRecord(
+                            mapOf("Step" to "$stepNo", "Action" to "Entered"),
+                            mapOf("Variable" to rawIndVars[bestCand].name, "Exact F" to fmt3(bestF), "Wilks' Lambda" to fmt3(bestLam))
+                        )
+                    )
+                    stepNo++
+                } else break
+            }
+            if (inSet.isEmpty()) {
+                var bestSingle = 0; var bestLam = Double.POSITIVE_INFINITY
+                for (j in 0 until pRaw) {
+                    val l = (wRaw[j * pRaw + j] / tRaw[j * pRaw + j].coerceAtLeast(1e-12))
+                    if (l < bestLam) { bestLam = l; bestSingle = j }
+                }
+                inSet.add(bestSingle)
+                stepRecs.add(PivotRecord(mapOf("Step" to "1", "Action" to "Entered (Fallback)"), mapOf("Variable" to rawIndVars[bestSingle].name, "Exact F" to ".", "Wilks' Lambda" to fmt3(bestLam))))
+            }
+            nodes.add(
+                PivotNode(
+                    "Variables Entered/Removed", "Stepwise Statistics — Variables Entered/Removed",
+                    listOf("Step", "Action"), listOf("Step", "Action"), emptyList(),
+                    listOf("Variable", "Exact F", "Wilks' Lambda"), stepRecs, look,
+                    footnote = "Minimum F to enter = ${fmt2(fEntry)}; Maximum F to remove = ${fmt2(fRemoval)}."
+                )
+            )
+            activeVarIndices = inSet.toList()
+        } else {
+            activeVarIndices = (0 until pRaw).toList()
+        }
+
+        val indVars = activeVarIndices.map { rawIndVars[it] }
+        val p = indVars.size
+        val selCasesActive = selectedCases.map { dc ->
+            DiscCase(dc.origIdx, dc.groupKey, DoubleArray(p) { j -> dc.x[activeVarIndices[j]] }, true)
+        }
+        val unselCasesActive = unselectedCases.map { dc ->
+            DiscCase(dc.origIdx, dc.groupKey, DoubleArray(p) { j -> dc.x[activeVarIndices[j]] }, false)
+        }
+        val groupedActive = selCasesActive.groupBy { it.groupKey }
 
         val gMeans = Array(gCount) { DoubleArray(p) }
         val grandMean = DoubleArray(p)
-        val gSizes = IntArray(gCount)
         val wMat = DoubleArray(p * p)
         val bMat = DoubleArray(p * p)
         val tMat = DoubleArray(p * p)
         val pooledCov = DoubleArray(p * p)
         val priors = DoubleArray(gCount)
+        val groupCovInvs = Array<DoubleArray?>(gCount) { null }
         var currentDataset: Dataset? = null
 
         try {
             sortedKeys.forEachIndexed { g, key ->
-                val list = grouped[key]!!
+                val list = groupedActive[key]!!
                 gSizes[g] = list.size
                 priors[g] = if (priorsEqual) 1.0 / gCount else list.size.toDouble() / n
                 for (c in list) {
@@ -1518,10 +1985,9 @@ object PsychStatsAdvancedEngine {
             }
             for (j in 0 until p) grandMean[j] /= n
 
-            // Within SSCP W, Between SSCP B, and Box's M log-det sum
             var boxLogDetSum = 0.0
             sortedKeys.forEachIndexed { g, key ->
-                val list = grouped[key]!!
+                val list = groupedActive[key]!!
                 val ng = list.size
                 val gCov = DoubleArray(p * p)
                 for (c in list) {
@@ -1538,6 +2004,12 @@ object PsychStatsAdvancedEngine {
                 for (idx in gCov.indices) gCov[idx] /= (ng - 1).coerceAtLeast(1)
                 val detG = ProbabilityDistributions.determinant(gCov, p).coerceAtLeast(1e-18)
                 boxLogDetSum += (ng - 1) * ln(detG)
+                if (includeSeparateGroupCov && ng >= p + 2) {
+                    val regG = gCov.copyOf()
+                    for (i in 0 until p) regG[i * p + i] += 1e-6
+                    groupCovInvs[g] = ProbabilityDistributions.invertMatrix(regG, p)
+                    Arrays.fill(regG, 0.0)
+                }
                 Arrays.fill(gCov, 0.0)
 
                 for (i in 0 until p) {
@@ -1545,8 +2017,6 @@ object PsychStatsAdvancedEngine {
                     for (j in i until p) bMat[i * p + j] += ng * di * (gMeans[g][j] - grandMean[j])
                 }
             }
-            val dfW = (n - gCount).toDouble()
-            val dfB = (gCount - 1).toDouble()
             for (i in 0 until p) {
                 for (j in i until p) {
                     wMat[j * p + i] = wMat[i * p + j]
@@ -1557,62 +2027,6 @@ object PsychStatsAdvancedEngine {
             }
             for (idx in pooledCov.indices) pooledCov[idx] = wMat[idx] / dfW
 
-            // Group Statistics Table
-            if (includeDescriptives) {
-                val gsRecs = mutableListOf<PivotRecord>()
-                sortedKeys.forEachIndexed { g, key ->
-                    val gLbl = gVar.formatValue(key, true)
-                    val list = grouped[key]!!
-                    for (j in 0 until p) {
-                        val sd = sqrt(list.sumOf { (it.x[j] - gMeans[g][j]).pow(2) } / (gSizes[g] - 1).coerceAtLeast(1))
-                        gsRecs.add(
-                            PivotRecord(
-                                mapOf("Group" to gLbl, "Variable" to indVars[j].displayHeader(options.outputVarDisplay)),
-                                mapOf("Mean" to fmt3(gMeans[g][j]), "Std. Deviation" to fmt3(sd), "Valid N" to "${gSizes[g]}")
-                            )
-                        )
-                    }
-                }
-                nodes.add(
-                    PivotNode(
-                        "Group Statistics", "Group Statistics",
-                        listOf("Group", "Variable"), listOf("Group", "Variable"), emptyList(),
-                        listOf("Mean", "Std. Deviation", "Valid N"), gsRecs, look
-                    )
-                )
-            }
-
-            // Tests of Equality of Group Means (Univariate Wilks' Lambda & F)
-            if (includeAnova) {
-                val eqRecs = (0 until p).map { j ->
-                    val wjj = wMat[j * p + j].coerceAtLeast(1e-12)
-                    val tjj = tMat[j * p + j].coerceAtLeast(1e-12)
-                    val bjj = bMat[j * p + j].coerceAtLeast(0.0)
-                    val lambda = (wjj / tjj).coerceIn(0.0, 1.0)
-                    val f = (bjj / dfB) / (wjj / dfW)
-                    val sig = ProbabilityDistributions.pValueF(f, dfB, dfW)
-                    PivotRecord(
-                        mapOf("Variable" to indVars[j].displayHeader(options.outputVarDisplay)),
-                        mapOf(
-                            "Wilks' Lambda" to fmt3(lambda),
-                            "F" to fmt3(f),
-                            "df1" to "${dfB.toInt()}",
-                            "df2" to "${dfW.toInt()}",
-                            "Sig." to ProbabilityDistributions.formatSig(sig),
-                            "Decision ($aStr)" to decisionLabel(sig, cleanAlpha)
-                        )
-                    )
-                }
-                nodes.add(
-                    PivotNode(
-                        "Tests of Equality of Group Means", "Tests of Equality of Group Means",
-                        listOf("Variable"), listOf("Variable"), emptyList(),
-                        eqRecs.first().metrics.keys.toList(), eqRecs, look
-                    )
-                )
-            }
-
-            // Box's M Test
             if (includeBoxM) {
                 val detPooled = ProbabilityDistributions.determinant(pooledCov, p).coerceAtLeast(1e-18)
                 val boxM = (dfW * ln(detPooled) - boxLogDetSum).coerceAtLeast(0.0)
@@ -1659,7 +2073,6 @@ object PsychStatsAdvancedEngine {
             val (rawLambdas, uMat) = ProbabilityDistributions.jacobiEigenSymmetric(symB, p)
             val m = min(p, gCount - 1)
 
-            // Unstandardized raw canonical coefficients: a_k = sqrt(dfW) * invSqrtW * u_k (so within-group SD of score = 1)
             val rawCoeffs = DoubleArray(p * m)
             val pooledSds = DoubleArray(p) { j -> sqrt(pooledCov[j * p + j].coerceAtLeast(1e-12)) }
             for (k in 0 until m) {
@@ -1672,7 +2085,6 @@ object PsychStatsAdvancedEngine {
             val lambdas = DoubleArray(m) { k -> max(0.0, rawLambdas[k]) }
             val eigSum = lambdas.sum().coerceAtLeast(1e-12)
 
-            // Eigenvalues table
             var cumPct = 0.0
             val eigRecs = (0 until m).map { k ->
                 val pct = (lambdas[k] / eigSum) * 100.0
@@ -1696,7 +2108,6 @@ object PsychStatsAdvancedEngine {
                 )
             )
 
-            // Wilks' Lambda sequential significance tests
             val wilksRecs = (0 until m).map { startK ->
                 var wl = 1.0
                 for (k in startK until m) wl *= 1.0 / (1.0 + lambdas[k])
@@ -1723,7 +2134,6 @@ object PsychStatsAdvancedEngine {
                 )
             )
 
-            // Standardized Coefficients & Structure Matrix
             val funcCols = (1..m).map { "Function $it" }
             val stdRecs = (0 until p).map { i ->
                 val met = linkedMapOf<String, String>()
@@ -1731,6 +2141,22 @@ object PsychStatsAdvancedEngine {
                 PivotRecord(mapOf("Variable" to indVars[i].displayHeader(options.outputVarDisplay)), met)
             }
             nodes.add(PivotNode("Standardized Coefficients", "Standardized Canonical Discriminant Function Coefficients", listOf("Variable"), listOf("Variable"), emptyList(), funcCols, stdRecs, look))
+
+            val rawConstants = DoubleArray(m) { k ->
+                var s = 0.0; for (i in 0 until p) s += rawCoeffs[i * m + k] * grandMean[i]; -s
+            }
+            if (includeUnstandardizedCoeffs) {
+                val unstdRecs = mutableListOf<PivotRecord>()
+                for (i in 0 until p) {
+                    val met = linkedMapOf<String, String>()
+                    for (k in 0 until m) met["Function ${k + 1}"] = fmt3(rawCoeffs[i * m + k])
+                    unstdRecs.add(PivotRecord(mapOf("Variable" to indVars[i].displayHeader(options.outputVarDisplay)), met))
+                }
+                val cMet = linkedMapOf<String, String>()
+                for (k in 0 until m) cMet["Function ${k + 1}"] = fmt3(rawConstants[k])
+                unstdRecs.add(PivotRecord(mapOf("Variable" to "(Constant)"), cMet))
+                nodes.add(PivotNode("Canonical Discriminant Function Coefficients", "Canonical Discriminant Function Coefficients (Unstandardized)", listOf("Variable"), listOf("Variable"), emptyList(), funcCols, unstdRecs, look))
+            }
 
             if (includeStructureMatrix) {
                 val structRecs = (0 until p).map { i ->
@@ -1745,10 +2171,6 @@ object PsychStatsAdvancedEngine {
                 nodes.add(PivotNode("Structure Matrix", "Structure Matrix (Pooled within-groups correlations)", listOf("Variable"), listOf("Variable"), emptyList(), funcCols, structRecs, look))
             }
 
-            // Functions at Group Centroids
-            val rawConstants = DoubleArray(m) { k ->
-                var s = 0.0; for (i in 0 until p) s += rawCoeffs[i * m + k] * grandMean[i]; -s
-            }
             val centroidRecs = sortedKeys.mapIndexed { g, key ->
                 val met = linkedMapOf<String, String>()
                 for (k in 0 until m) {
@@ -1760,7 +2182,6 @@ object PsychStatsAdvancedEngine {
             }
             nodes.add(PivotNode("Functions at Group Centroids", "Functions at Group Centroids", listOf("Group"), listOf("Group"), emptyList(), funcCols, centroidRecs, look))
 
-            // Classification via Fisher's Linear Discriminant Functions
             val pooledReg = pooledCov.copyOf()
             for (i in 0 until p) pooledReg[i * p + i] += 1e-8
             val invPooled = ProbabilityDistributions.invertMatrix(pooledReg, p)
@@ -1792,7 +2213,40 @@ object PsychStatsAdvancedEngine {
                     nodes.add(PivotNode("Classification Function Coefficients", "Classification Function Coefficients (Fisher's Linear Discriminant)", listOf("Variable"), listOf("Variable"), emptyList(), gCols, fRecs, look))
                 }
 
-                // Original Classification Matrix + LOO Cross-Validated Matrix
+                fun groupLogScoresAndD2(x: DoubleArray): Pair<DoubleArray, DoubleArray> {
+                    val logScores = DoubleArray(gCount)
+                    val d2Arr = DoubleArray(gCount)
+                    for (g in 0 until gCount) {
+                        val invG = groupCovInvs[g]
+                        if (includeSeparateGroupCov && invG != null) {
+                            var d2 = 0.0
+                            for (i in 0 until p) for (j in 0 until p) {
+                                d2 += (x[i] - gMeans[g][i]) * invG[i * p + j] * (x[j] - gMeans[g][j])
+                            }
+                            d2Arr[g] = d2.coerceAtLeast(0.0)
+                            val detInv = ProbabilityDistributions.determinant(invG, p).coerceAtLeast(1e-18)
+                            logScores[g] = -0.5 * d2 + 0.5 * ln(detInv) + ln(priors[g].coerceAtLeast(1e-9))
+                        } else {
+                            var sc = fisherConst[g]
+                            for (i in 0 until p) sc += fisherW[g][i] * x[i]
+                            logScores[g] = sc
+                            var d2 = 0.0
+                            for (i in 0 until p) for (j in 0 until p) {
+                                d2 += (x[i] - gMeans[g][i]) * invPooled[i * p + j] * (x[j] - gMeans[g][j])
+                            }
+                            d2Arr[g] = d2.coerceAtLeast(0.0)
+                        }
+                    }
+                    return logScores to d2Arr
+                }
+
+                fun classifyVec(x: DoubleArray): Int {
+                    val (logScores, _) = groupLogScoresAndD2(x)
+                    var bestG = 0
+                    for (g in 1 until gCount) if (logScores[g] > logScores[bestG]) bestG = g
+                    return bestG
+                }
+
                 val origConf = Array(gCount) { IntArray(gCount) }
                 val looConf = Array(gCount) { IntArray(gCount) }
                 val predGroupIdxOrig = IntArray(n)
@@ -1800,18 +2254,8 @@ object PsychStatsAdvancedEngine {
                 var looCorrect = 0
                 val groupIdxMap = sortedKeys.withIndex().associate { it.value to it.index }
 
-                fun classifyVec(x: DoubleArray): Int {
-                    var bestG = 0; var bestScore = Double.NEGATIVE_INFINITY
-                    for (g in 0 until gCount) {
-                        var sc = fisherConst[g]
-                        for (i in 0 until p) sc += fisherW[g][i] * x[i]
-                        if (sc > bestScore) { bestScore = sc; bestG = g }
-                    }
-                    return bestG
-                }
-
-                for (pos in allCases.indices) {
-                    val c = allCases[pos]
+                for (pos in selCasesActive.indices) {
+                    val c = selCasesActive[pos]
                     val trueG = groupIdxMap[c.groupKey] ?: 0
                     val pOrig = classifyVec(c.x)
                     predGroupIdxOrig[pos] = pOrig
@@ -1819,7 +2263,6 @@ object PsychStatsAdvancedEngine {
                     if (pOrig == trueG) origCorrect++
 
                     if (leaveOneOutCrossVal) {
-                        // LOO Mahalanobis approximation adjusting group mean for held-out case
                         var bestLooG = 0; var bestLooScore = Double.NEGATIVE_INFINITY
                         for (g in 0 until gCount) {
                             val score = if (g != trueG) {
@@ -1845,12 +2288,36 @@ object PsychStatsAdvancedEngine {
 
                 val classRecs = mutableListOf<PivotRecord>()
                 val gColHeaders = sortedKeys.map { "Pred: ${gVar.formatValue(it, true)}" }
+                val hasUnselected = selVar != null && unselCasesActive.isNotEmpty()
+                val stagePrefix = if (hasUnselected) "Selected — " else ""
                 for (g in 0 until gCount) {
                     val mOrig = linkedMapOf<String, String>()
                     for (pg in 0 until gCount) mOrig[gColHeaders[pg]] = "${origConf[g][pg]}"
                     mOrig["Total"] = "${gSizes[g]}"
                     mOrig["% Correct"] = fmt1(origConf[g][g] * 100.0 / gSizes[g])
-                    classRecs.add(PivotRecord(mapOf("Stage" to "Original", "Observed" to gVar.formatValue(sortedKeys[g], true)), mOrig))
+                    classRecs.add(PivotRecord(mapOf("Stage" to "${stagePrefix}Original", "Observed" to gVar.formatValue(sortedKeys[g], true)), mOrig))
+                }
+                var unselAccNote = ""
+                if (hasUnselected) {
+                    val uConf = Array(gCount) { IntArray(gCount) }
+                    val uTot = IntArray(gCount)
+                    var uCorr = 0; var uEvalN = 0
+                    for (uc in unselCasesActive) {
+                        val trueG = groupIdxMap[uc.groupKey] ?: continue
+                        val predG = classifyVec(uc.x)
+                        uConf[trueG][predG]++
+                        uTot[trueG]++
+                        uEvalN++
+                        if (predG == trueG) uCorr++
+                    }
+                    for (g in 0 until gCount) {
+                        val mU = linkedMapOf<String, String>()
+                        for (pg in 0 until gCount) mU[gColHeaders[pg]] = "${uConf[g][pg]}"
+                        mU["Total"] = "${uTot[g]}"
+                        mU["% Correct"] = if (uTot[g] > 0) fmt1(uConf[g][g] * 100.0 / uTot[g]) else "."
+                        classRecs.add(PivotRecord(mapOf("Stage" to "Unselected — Original", "Observed" to gVar.formatValue(sortedKeys[g], true)), mU))
+                    }
+                    if (uEvalN > 0) unselAccNote = "  ${fmt1(uCorr * 100.0 / uEvalN)}% of unselected grouped cases correctly classified."
                 }
                 if (leaveOneOutCrossVal) {
                     for (g in 0 until gCount) {
@@ -1858,14 +2325,15 @@ object PsychStatsAdvancedEngine {
                         for (pg in 0 until gCount) mLoo[gColHeaders[pg]] = "${looConf[g][pg]}"
                         mLoo["Total"] = "${gSizes[g]}"
                         mLoo["% Correct"] = fmt1(looConf[g][g] * 100.0 / gSizes[g])
-                        classRecs.add(PivotRecord(mapOf("Stage" to "Cross-validated", "Observed" to gVar.formatValue(sortedKeys[g], true)), mLoo))
+                        classRecs.add(PivotRecord(mapOf("Stage" to "${stagePrefix}Cross-validated", "Observed" to gVar.formatValue(sortedKeys[g], true)), mLoo))
                     }
                 }
                 val origAcc = origCorrect * 100.0 / n
                 val looAcc = looCorrect * 100.0 / n
                 val clsNote = buildString {
-                    append("${fmt1(origAcc)}% of original grouped cases correctly classified.")
+                    append("${fmt1(origAcc)}% of ${if (hasUnselected) "selected " else ""}original grouped cases correctly classified.")
                     if (leaveOneOutCrossVal) append("  ${fmt1(looAcc)}% of cross-validated grouped cases correctly classified.")
+                    append(unselAccNote)
                 }
                 nodes.add(
                     PivotNode(
@@ -1875,11 +2343,83 @@ object PsychStatsAdvancedEngine {
                     )
                 )
 
-                // Save Discriminant Scores / Predicted Group if requested
+                if (includeCasewiseStats) {
+                    val cwRecs = mutableListOf<PivotRecord>()
+                    val allEval = selCasesActive + unselCasesActive
+                    val capEval = min(allEval.size, 200)
+                    for (idx in 0 until capEval) {
+                        val dc = allEval[idx]
+                        val (logScores, d2Arr) = groupLogScoresAndD2(dc.x)
+                        val maxLog = logScores.maxOrNull() ?: 0.0
+                        val probsPost = DoubleArray(gCount) { g -> exp((logScores[g] - maxLog).coerceIn(-30.0, 0.0)) }
+                        val sumPost = probsPost.sum().coerceAtLeast(1e-12)
+                        for (g in 0 until gCount) probsPost[g] /= sumPost
+
+                        val rankedG = (0 until gCount).sortedByDescending { probsPost[it] }
+                        val bestG = rankedG[0]
+                        val secondG = rankedG.getOrElse(1) { bestG }
+                        val pTypical = ProbabilityDistributions.pValueChiSquare(d2Arr[bestG], p.toDouble())
+                        val missFlag = if (dc.groupKey != sortedKeys[bestG]) "*" else ""
+
+                        val scoreMet = LinkedHashMap<String, String>()
+                        scoreMet["Actual Group"] = gVar.formatValue(dc.groupKey, true)
+                        scoreMet["Highest Group"] = "${gVar.formatValue(sortedKeys[bestG], true)}$missFlag"
+                        scoreMet["P(D>d | G=g)"] = fmt3(pTypical)
+                        scoreMet["P(G=g | D=d)"] = fmt3(probsPost[bestG])
+                        scoreMet["2nd Group"] = gVar.formatValue(sortedKeys[secondG], true)
+                        for (k in 0 until min(m, 2)) {
+                            var sc = rawConstants[k]
+                            for (i in 0 until p) sc += rawCoeffs[i * m + k] * dc.x[i]
+                            scoreMet["Func ${k + 1}"] = fmt3(sc)
+                        }
+                        cwRecs.add(PivotRecord(mapOf("Case" to "${dc.origIdx + 1}"), scoreMet))
+                    }
+                    if (cwRecs.isNotEmpty()) {
+                        nodes.add(
+                            PivotNode(
+                                "Casewise Statistics", "Casewise Statistics (* = Misclassified)",
+                                listOf("Case"), listOf("Case"), emptyList(),
+                                cwRecs.first().metrics.keys.toList(), cwRecs, look
+                            )
+                        )
+                    }
+                }
+
+                if (includeCombinedPlot) {
+                    val pts = ArrayList<ScatterPoint>(min(n, 400))
+                    val step = max(1, n / 400)
+                    for (pos in 0 until n step step) {
+                        val dc = selCasesActive[pos]
+                        var sc1 = rawConstants[0]
+                        for (i in 0 until p) sc1 += rawCoeffs[i * m] * dc.x[i]
+                        val sc2 = if (m >= 2) {
+                            var s = rawConstants[1]
+                            for (i in 0 until p) s += rawCoeffs[i * m + 1] * dc.x[i]
+                            s
+                        } else 0.0
+                        pts.add(ScatterPoint(sc1, sc2, gVar.formatValue(dc.groupKey, true)))
+                    }
+                    nodes.add(
+                        OutputNode.ChartNode(
+                            label = "Canonical Discriminant Functions Plot",
+                            chartSpec = ChartSpec(
+                                chartType = ChartType.SCATTER,
+                                title = "Canonical Discriminant Functions (Combined-Groups Plot)",
+                                xAxisLabel = "Function 1",
+                                yAxisLabel = if (m >= 2) "Function 2" else "Baseline (0)",
+                                clusterLegendTitle = gVar.displayHeader(options.outputVarDisplay),
+                                scatterPoints = pts,
+                                sampleCount = pts.size
+                            )
+                        )
+                    )
+                }
+
                 if (saveDiscScores || savePredGroup) {
                     var dsOut = dataset
-                    val posByOrig = HashMap<Int, Int>(n)
-                    allCases.forEachIndexed { pos, dc -> posByOrig[dc.origIdx] = pos }
+                    val allEval = selCasesActive + unselCasesActive
+                    val posByOrig = HashMap<Int, DiscCase>(allEval.size)
+                    allEval.forEach { dc -> posByOrig[dc.origIdx] = dc }
 
                     if (saveDiscScores) {
                         val funcsToSave = min(m, 2)
@@ -1888,11 +2428,10 @@ object PsychStatsAdvancedEngine {
                             val dDef = VariableDef(name = dName, type = VariableType.NUMERIC, decimals = 4, label = "Discriminant Score Function ${k + 1}", measure = MeasurementLevel.SCALE)
                             val newVars = dsOut.variables + dDef
                             val newCases = CompactRowMap.updateColumnAcrossCases(dsOut.cases, newVars.map { it.name }, dName) { rIdx, _ ->
-                                val pos = posByOrig[rIdx]
-                                if (pos != null) {
+                                val dc = posByOrig[rIdx]
+                                if (dc != null) {
                                     var sc = rawConstants[k]
-                                    val x = allCases[pos].x
-                                    for (i in 0 until p) sc += rawCoeffs[i * m + k] * x[i]
+                                    for (i in 0 until p) sc += rawCoeffs[i * m + k] * dc.x[i]
                                     fmt4(sc)
                                 } else ""
                             }
@@ -1911,8 +2450,8 @@ object PsychStatsAdvancedEngine {
                         )
                         val newVars = dsOut.variables + pgDef
                         val newCases = CompactRowMap.updateColumnAcrossCases(dsOut.cases, newVars.map { it.name }, pgName) { rIdx, _ ->
-                            val pos = posByOrig[rIdx]
-                            if (pos != null) sortedKeys[predGroupIdxOrig[pos]] else ""
+                            val dc = posByOrig[rIdx]
+                            if (dc != null) sortedKeys[classifyVec(dc.x)] else ""
                         }
                         dsOut = dsOut.copy(variables = newVars, cases = newCases)
                     }
@@ -1923,10 +2462,14 @@ object PsychStatsAdvancedEngine {
                 fisherW.forEach { Arrays.fill(it, 0.0) }
                 Arrays.fill(fisherConst, 0.0)
             }
+            groupCovInvs.forEach { it?.let { arr -> Arrays.fill(arr, 0.0) } }
             Arrays.fill(pooledReg, 0.0); Arrays.fill(wReg, 0.0)
             Arrays.fill(invSqrtW, 0.0); Arrays.fill(tmpM, 0.0); Arrays.fill(symB, 0.0); Arrays.fill(rawCoeffs, 0.0)
         } finally {
-            allCases.forEach { Arrays.fill(it.x, 0.0) }
+            selectedCases.forEach { Arrays.fill(it.x, 0.0) }
+            unselectedCases.forEach { Arrays.fill(it.x, 0.0) }
+            rawGMeans.forEach { Arrays.fill(it, 0.0) }
+            Arrays.fill(rawGrandMean, 0.0); Arrays.fill(wRaw, 0.0); Arrays.fill(bRaw, 0.0); Arrays.fill(tRaw, 0.0)
             gMeans.forEach { Arrays.fill(it, 0.0) }
             Arrays.fill(grandMean, 0.0); Arrays.fill(wMat, 0.0); Arrays.fill(bMat, 0.0); Arrays.fill(tMat, 0.0); Arrays.fill(pooledCov, 0.0)
             MemoryResourceGuard.releaseAfterProcedure()
